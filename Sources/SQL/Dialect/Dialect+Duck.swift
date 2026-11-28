@@ -173,7 +173,7 @@ private func duckDateTimeInput(_ value: DateTime) -> String {
     return "\(parts.date)" + (parts.isBC ? " (BC)" : "") + " \(time.description)"
 }
 
-class DuckDialect: SQLDialect {
+class DuckDialect: SQLDialect, _SQLPreparationSemanticDialect {
     private static let unqualifiedKeyPathScopes: Set<SQLRenderScope> = [
         .simplifiedPivotOn,
         .simplifiedPivotUsing,

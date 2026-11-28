@@ -18,7 +18,7 @@ private func mysqlUnsupportedTemporalValue(_ family: String, _ value: String) ->
     "<mysql_unsupported_\(family):\(value)>"
 }
 
-class MySQLDialect: SQLDialect {
+class MySQLDialect: SQLDialect, _SQLPreparationSemanticDialect {
     override var id: String? { "mysql" }
 
     override func sampling(

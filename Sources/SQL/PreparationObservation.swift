@@ -30,10 +30,16 @@ public enum SQLUnsafeValueTrace {
 public struct SQLObservedPrepared {
     public let prepared: SQLPrepared
     public let unsafeValueTrace: SQLUnsafeValueTrace
+    public let preparationTrace: SQLPreparationTrace
 
-    init(prepared: SQLPrepared, unsafeValueTrace: SQLUnsafeValueTrace) {
+    init(
+        prepared: SQLPrepared,
+        unsafeValueTrace: SQLUnsafeValueTrace,
+        preparationTrace: SQLPreparationTrace = .unavailable
+    ) {
         self.prepared = prepared
         self.unsafeValueTrace = unsafeValueTrace
+        self.preparationTrace = preparationTrace
     }
 }
 
@@ -71,6 +77,24 @@ enum SQLPreparationMode {
     case observeUnsafeValues
 }
 
+struct _SQLPreparationSemanticFinalization {
+    enum Status: Equatable {
+        case unavailable
+        case incomplete
+        case complete
+    }
+
+    let status: Status
+    let dispositions: [SQLPreparationOccurrenceId: SQLUnsafeValueOccurrence.Disposition]
+    let isDialectEligible: Bool
+
+    static let unavailable = Self(
+        status: .unavailable,
+        dispositions: [:],
+        isDialectEligible: false
+    )
+}
+
 enum SQLPreparedOutputSegment {
     case text(String)
     case bind(marker: String)
@@ -91,6 +115,8 @@ struct SQLPreparedOutput {
 struct SQLPreparationResult {
     let prepared: SQLPrepared
     let unsafeValueTrace: SQLUnsafeValueTrace
+    let semanticFinalization: _SQLPreparationSemanticFinalization
+    let preparationTrace: SQLPreparationTrace
 }
 
 final class SQLPreparationRenderer {
@@ -100,6 +126,10 @@ final class SQLPreparationRenderer {
     private var values: [Encodable] = []
     private var formattedValues: [String] = []
     private var unsafeValueOccurrences: [SQLUnsafeValueOccurrence] = []
+    private var semanticOccurrenceDispositions: [
+        SQLPreparationOccurrenceId: SQLUnsafeValueOccurrence.Disposition
+    ] = [:]
+    private var duplicateSemanticOccurrenceIds: Set<SQLPreparationOccurrenceId> = []
     private var traceIsComplete = true
 
     init(dialect: SQLDialect, mode: SQLPreparationMode) {
@@ -107,7 +137,11 @@ final class SQLPreparationRenderer {
         self.mode = mode
     }
 
-    func prepare(_ parts: [SQLPart]) -> SQLPreparationResult {
+    func prepare(
+        _ parts: [SQLPart],
+        semanticSnapshot: _SQLPreparationSemanticSnapshot? = nil
+    ) -> SQLPreparationResult {
+        resetStateForPreparation()
         var output = SQLPreparedOutput()
         render(parts, context: SQLRenderContext(), into: &output)
         let prepared = SQLPrepared(
@@ -125,7 +159,70 @@ final class SQLPreparationRenderer {
             trace = traceIsComplete ? .complete(unsafeValueOccurrences) : .unavailable
         }
 
-        return .init(prepared: prepared, unsafeValueTrace: trace)
+        return .init(
+            prepared: prepared,
+            unsafeValueTrace: trace,
+            semanticFinalization: finalizeSemanticObservation(semanticSnapshot),
+            // Wave A records trusted occurrence dispositions but does not yet
+            // own statement provenance from which public facts can be emitted.
+            preparationTrace: .unavailable
+        )
+    }
+
+    private func resetStateForPreparation() {
+        values.removeAll(keepingCapacity: true)
+        formattedValues.removeAll(keepingCapacity: true)
+        unsafeValueOccurrences.removeAll(keepingCapacity: true)
+        semanticOccurrenceDispositions.removeAll(keepingCapacity: true)
+        duplicateSemanticOccurrenceIds.removeAll(keepingCapacity: true)
+        traceIsComplete = true
+    }
+
+    private func finalizeSemanticObservation(
+        _ snapshot: _SQLPreparationSemanticSnapshot?
+    ) -> _SQLPreparationSemanticFinalization {
+        guard mode == .observeUnsafeValues, let snapshot else {
+            return .unavailable
+        }
+
+        let referenceIds = snapshot.references.map(\.occurrenceId)
+        let uniqueReferenceIds = Set(referenceIds)
+        let occurrenceIds = Set(semanticOccurrenceDispositions.keys)
+        let isOneToOne = referenceIds.count == uniqueReferenceIds.count
+            && uniqueReferenceIds == occurrenceIds
+            && duplicateSemanticOccurrenceIds.isEmpty
+        let status: _SQLPreparationSemanticFinalization.Status
+        if traceIsComplete && isOneToOne {
+            status = .complete
+        } else {
+            status = .incomplete
+        }
+
+        return .init(
+            status: status,
+            dispositions: semanticOccurrenceDispositions,
+            isDialectEligible: dialect is any _SQLPreparationSemanticDialect
+        )
+    }
+
+    private func recordSemanticDisposition(
+        for unsafeValue: SQLPartUnsafeValue,
+        disposition: SQLUnsafeValueOccurrence.Disposition
+    ) {
+        guard mode == .observeUnsafeValues,
+              let occurrenceId = unsafeValue.preparationOccurrenceId else {
+            return
+        }
+
+        if duplicateSemanticOccurrenceIds.contains(occurrenceId) {
+            return
+        }
+        if semanticOccurrenceDispositions[occurrenceId] != nil {
+            semanticOccurrenceDispositions.removeValue(forKey: occurrenceId)
+            duplicateSemanticOccurrenceIds.insert(occurrenceId)
+            return
+        }
+        semanticOccurrenceDispositions[occurrenceId] = disposition
     }
 
     private func render(
@@ -145,6 +242,10 @@ final class SQLPreparationRenderer {
 
             if let observedUnsafe = part as? SQLUnsafeValueObservationPart {
                 guard mode == .observeUnsafeValues else { continue }
+                recordSemanticDisposition(
+                    for: observedUnsafe.unsafeValue,
+                    disposition: .notBound
+                )
                 unsafeValueOccurrences.append(
                     .init(
                         value: observedUnsafe.unsafeValue.unsafeValue,
@@ -313,6 +414,7 @@ final class SQLPreparationRenderer {
             case let v as SQLPartUnsafeValue:
                 if let inlineValue = dialect.inlineUnsafeValue(v.unsafeValue, context: context) {
                     if mode == .observeUnsafeValues {
+                        recordSemanticDisposition(for: v, disposition: .notBound)
                         unsafeValueOccurrences.append(
                             .init(value: v.unsafeValue, disposition: .notBound)
                         )
@@ -323,6 +425,7 @@ final class SQLPreparationRenderer {
 
                 let index = values.count
                 if mode == .observeUnsafeValues {
+                    recordSemanticDisposition(for: v, disposition: .bound(index: index))
                     unsafeValueOccurrences.append(
                         .init(value: v.unsafeValue, disposition: .bound(index: index))
                     )

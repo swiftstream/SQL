@@ -66,7 +66,7 @@ private func postgresTableSampleParts(
     return parts
 }
 
-class PostgreSQLDialect: SQLDialect {
+class PostgreSQLDialect: SQLDialect, _SQLPreparationSemanticDialect {
     override var id: String? { "psql" }
 
     override func subscriptBaseGrouping(

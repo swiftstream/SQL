@@ -13,6 +13,10 @@ enum SQLSubscriptBaseGrouping {
     case parenthesized
 }
 
+/// Internal trust marker adopted only by the concrete built-in dialects.
+/// External SQLDialect subclasses cannot name or adopt this protocol.
+protocol _SQLPreparationSemanticDialect: AnyObject {}
+
 open class SQLDialect {
     open var id: String? { nil }
     

@@ -70,16 +70,32 @@ extension SQLable {
             .prepared
     }
 
-    public func prepareObservingUnsafeValues(
-        _ dialect: SQLDialect
-    ) -> SQLObservedPrepared {
+    public func prepareObserving(_ dialect: SQLDialect) -> SQLObservedPrepared {
+        let semanticSnapshot: _SQLPreparationSemanticSnapshot?
+        let partsSnapshot: [SQLPart]
+        if let carrier = self as? any _SQLPreparationSemanticCarrier {
+            let snapshot = carrier._preparationSemanticSnapshot
+            semanticSnapshot = snapshot
+            partsSnapshot = snapshot.parts
+        } else {
+            semanticSnapshot = nil
+            partsSnapshot = parts
+        }
+
         let result = SQLPreparationRenderer(
             dialect: dialect,
             mode: .observeUnsafeValues
-        ).prepare(parts)
+        ).prepare(partsSnapshot, semanticSnapshot: semanticSnapshot)
         return .init(
             prepared: result.prepared,
-            unsafeValueTrace: result.unsafeValueTrace
+            unsafeValueTrace: result.unsafeValueTrace,
+            preparationTrace: result.preparationTrace
         )
+    }
+
+    public func prepareObservingUnsafeValues(
+        _ dialect: SQLDialect
+    ) -> SQLObservedPrepared {
+        prepareObserving(dialect)
     }
 }
