@@ -287,14 +287,14 @@ postfix operator *
 postfix public func *(lhs: SQLable) -> SQLable {
     var parts = lhs.parts
     parts.appendSpaceIfNeeded()
-    parts.append(SQLPartOperator("*", semanticRole: .starProjection))
+    parts.append(SQLPartOperator.canonicalUnqualifiedStar())
     return _SQLStructuralComposition.reconstructingWholeValueTransform(from: lhs, resultParts: parts)
 }
 
 postfix operator .*
 postfix public func .*(lhs: SQLable) -> SQLable {
     var parts = lhs.parts
-    parts.append(SQLPartOperator(".*", semanticRole: .starProjection))
+    parts.append(SQLPartOperator.canonicalQualifiedStar())
     parts.append(o: .space)
     return _SQLStructuralComposition.reconstructingWholeValueTransform(from: lhs, resultParts: parts)
 }

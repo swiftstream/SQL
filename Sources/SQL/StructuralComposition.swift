@@ -51,6 +51,7 @@ public struct SQLStructuralFramePart: SQLPart {
     public let region: SQLStructuralRegion
     public let children: [SQLPart]
     public let owners: [SQLClauseKind: SQLClauseOwner]
+    let preparationSemanticProvenance: _SQLPreparationSemanticProvenance?
 
     public init(
         region: SQLStructuralRegion,
@@ -60,6 +61,21 @@ public struct SQLStructuralFramePart: SQLPart {
         self.region = region
         self.owners = owners
         self.children = children
+        preparationSemanticProvenance = nil
+    }
+
+    /// SQL-owned constructor for trusted frames. The public initializer above
+    /// deliberately cannot attach this observation-only capability.
+    internal init(
+        region: SQLStructuralRegion,
+        owners: [SQLClauseKind: SQLClauseOwner] = [:],
+        children: [SQLPart] = [],
+        preparationSemanticProvenance: _SQLPreparationSemanticProvenance?
+    ) {
+        self.region = region
+        self.owners = owners
+        self.children = children
+        self.preparationSemanticProvenance = preparationSemanticProvenance
     }
 
     public func owner(for kind: SQLClauseKind) -> SQLClauseOwner? {
@@ -70,13 +86,35 @@ public struct SQLStructuralFramePart: SQLPart {
         _ parts: [SQLPart],
         owners newOwners: [SQLClauseKind: SQLClauseOwner] = [:]
     ) -> Self {
-        guard !newOwners.isEmpty else {
-            return Self(region: region, owners: owners, children: children + parts)
-        }
-
         var mergedOwners = owners
         mergedOwners.merge(newOwners) { _, new in new }
-        return Self(region: region, owners: mergedOwners, children: children + parts)
+        guard !parts.isEmpty || mergedOwners != owners else {
+            return self
+        }
+
+        return Self(
+            region: region,
+            owners: mergedOwners,
+            children: children + parts,
+            preparationSemanticProvenance: nil
+        )
+    }
+
+    /// Explicit SQL-owned update path for later semantic composition waves.
+    /// The caller supplies the provenance for the resulting exact frame.
+    internal func semanticallyAppending(
+        _ parts: [SQLPart],
+        owners newOwners: [SQLClauseKind: SQLClauseOwner] = [:],
+        provenance: _SQLPreparationSemanticProvenance
+    ) -> Self {
+        var mergedOwners = owners
+        mergedOwners.merge(newOwners) { _, new in new }
+        return Self(
+            region: region,
+            owners: mergedOwners,
+            children: children + parts,
+            preparationSemanticProvenance: provenance
+        )
     }
 }
 

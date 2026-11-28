@@ -43,5 +43,9 @@ extension SQLEnum {
 /// ```
 public func == <A, B>(lhs: KeyPath<A, B>, rhs: B.Value.RawValue) -> SQLable
     where A: Table, B: ColumnRepresentable, B: ColumnRootNameable, B.Value: SQLEnum {
-    SQLPredicate(operator: .equal, lhs: lhs, rhs: SQLableParts(parts: SQLPartSafeValue(rhs)))
+    _SQLPreparationPredicateBuilder.build(
+        .equal,
+        lhs: lhs,
+        rhs: SQLableParts(parts: SQLPartSafeValue(rhs))
+    )
 }

@@ -78,8 +78,9 @@ extension SQLable {
             semanticSnapshot = snapshot
             partsSnapshot = snapshot.parts
         } else {
-            semanticSnapshot = nil
             partsSnapshot = parts
+            semanticSnapshot = _SQLPreparationSemanticInstantiation
+                .trustedTopLevelSnapshot(in: partsSnapshot)
         }
 
         let result = SQLPreparationRenderer(

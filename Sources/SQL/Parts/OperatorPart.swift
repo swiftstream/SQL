@@ -29,15 +29,48 @@ public protocol SQLSemanticRoleCarryingPart: SQLPart {
 public struct SQLPartOperator: SQLPart, Equatable, SQLSemanticRoleCarryingPart {
     var _value: String
     public let semanticRole: SQLSemanticRole?
+    private let hasCanonicalStarPreparationMarker: Bool
     
     public init (_ value: String) {
         self._value = value
         self.semanticRole = nil
+        self.hasCanonicalStarPreparationMarker = false
     }
 
     public init (_ value: String, semanticRole: SQLSemanticRole) {
         self._value = value
         self.semanticRole = semanticRole
+        self.hasCanonicalStarPreparationMarker = false
+    }
+
+    private init(
+        _ value: String,
+        semanticRole: SQLSemanticRole?,
+        hasCanonicalStarPreparationMarker: Bool
+    ) {
+        self._value = value
+        self.semanticRole = semanticRole
+        self.hasCanonicalStarPreparationMarker = hasCanonicalStarPreparationMarker
+    }
+
+    static func canonicalUnqualifiedStar() -> Self {
+        Self(
+            "*",
+            semanticRole: .starProjection,
+            hasCanonicalStarPreparationMarker: true
+        )
+    }
+
+    static func canonicalQualifiedStar() -> Self {
+        Self(
+            ".*",
+            semanticRole: .starProjection,
+            hasCanonicalStarPreparationMarker: true
+        )
+    }
+
+    var isCanonicalStarForPreparation: Bool {
+        hasCanonicalStarPreparationMarker
     }
 
     public static func == (lhs: SQLPartOperator, rhs: SQLPartOperator) -> Bool {

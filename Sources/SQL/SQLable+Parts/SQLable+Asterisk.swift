@@ -13,7 +13,7 @@ extension SQLable {
     public var asterisk: SQLable {
         var parts = self.parts
         parts.appendSpaceIfNeeded()
-        parts.append(SQLPartOperator("*", semanticRole: .starProjection))
+        parts.append(SQLPartOperator.canonicalUnqualifiedStar())
         return _SQLStructuralComposition.reconstructingWholeValueTransform(from: self, resultParts: parts)
     }
 

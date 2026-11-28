@@ -97,14 +97,14 @@ postfix operator *
 postfix public func *<T: Decodable>(table: GenericTableAlias<T>) -> SQLable {
     var parts: [SQLPart] = []
     parts.append(SQLPartTable(table.alias))
-    parts.append(SQLPartOperator(".*", semanticRole: .starProjection))
+    parts.append(SQLPartOperator.canonicalQualifiedStar())
     parts.append(o: .space)
     return SQLableParts(parts: parts)
 }
 postfix public func *(table: AnyTable.Type) -> SQLable {
     var parts: [SQLPart] = []
     parts.append(SQLPartTable(table.tableName))
-    parts.append(SQLPartOperator(".*", semanticRole: .starProjection))
+    parts.append(SQLPartOperator.canonicalQualifiedStar())
     parts.append(o: .space)
     return SQLableParts(parts: parts)
 }

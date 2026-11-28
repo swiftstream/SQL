@@ -18,18 +18,127 @@ struct _SQLPreparationSemanticReference {
     }
 }
 
+/// The single private owner of occurrence-bearing preparation semantics.
+/// Predicate payloads own their binding occurrences directly; opaque payloads
+/// retain tracked references when an owner cannot preserve predicate shape.
+enum _SQLPreparationSemanticPayload {
+    case opaque([_SQLPreparationSemanticReference])
+    case predicate(_SQLPreparationPredicateShape)
+}
+
+struct _SQLPreparationSemanticProvenance {
+    let payload: _SQLPreparationSemanticPayload
+
+    var references: [_SQLPreparationSemanticReference] {
+        switch payload {
+        case .opaque(let references):
+            references
+        case .predicate(let shape):
+            shape.trackedReferences
+        }
+    }
+
+    var predicateShape: _SQLPreparationPredicateShape? {
+        guard case .predicate(let shape) = payload else {
+            return nil
+        }
+        return shape
+    }
+
+    init(references: [_SQLPreparationSemanticReference]) {
+        payload = .opaque(references)
+    }
+
+    init(predicateShape: _SQLPreparationPredicateShape) {
+        payload = .predicate(predicateShape)
+    }
+
+    func remapped(
+        using remapping: [SQLPreparationOccurrenceId: SQLPreparationOccurrenceId]
+    ) -> Self? {
+        switch payload {
+        case .opaque(let sourceReferences):
+            var references: [_SQLPreparationSemanticReference] = []
+            references.reserveCapacity(sourceReferences.count)
+            for reference in sourceReferences {
+                guard let occurrenceId = remapping[reference.occurrenceId] else {
+                    return nil
+                }
+                references.append(_SQLPreparationSemanticReference(occurrenceId: occurrenceId))
+            }
+            return Self(references: references)
+        case .predicate(let sourceShape):
+            guard let shape = remapPredicatePayload(sourceShape, using: remapping) else {
+                return nil
+            }
+            return Self(predicateShape: shape)
+        }
+    }
+
+    private func remapPredicatePayload(
+        _ shape: _SQLPreparationPredicateShape,
+        using remapping: [SQLPreparationOccurrenceId: SQLPreparationOccurrenceId]
+    ) -> _SQLPreparationPredicateShape? {
+        switch shape {
+        case .equality(let equality):
+            guard let sourceId = equality.bindingOccurrenceId else {
+                return .equality(equality)
+            }
+            guard let freshId = remapping[sourceId] else {
+                return nil
+            }
+            return .equality(
+                _SQLPreparationPredicateEquality(
+                    column: equality.column,
+                    bindingOccurrenceId: freshId
+                )
+            )
+        case .comparison:
+            return .comparison
+        case .and(let lhs, let rhs):
+            guard let freshLhs = remapPredicatePayload(lhs, using: remapping),
+                  let freshRhs = remapPredicatePayload(rhs, using: remapping) else {
+                return nil
+            }
+            return .and(freshLhs, freshRhs)
+        case .or(let lhs, let rhs):
+            guard let freshLhs = remapPredicatePayload(lhs, using: remapping),
+                  let freshRhs = remapPredicatePayload(rhs, using: remapping) else {
+                return nil
+            }
+            return .or(freshLhs, freshRhs)
+        case .unavailable:
+            return .unavailable
+        }
+    }
+}
+
 /// An immutable pair of the exact parts already owned by SQL and their
 /// matching private semantic references.
 struct _SQLPreparationSemanticSnapshot {
     let parts: [SQLPart]
-    let references: [_SQLPreparationSemanticReference]
+    let provenance: _SQLPreparationSemanticProvenance
 
+    var references: [_SQLPreparationSemanticReference] {
+        provenance.references
+    }
+
+    init(
+        parts: [SQLPart],
+        provenance: _SQLPreparationSemanticProvenance
+    ) {
+        self.parts = parts
+        self.provenance = provenance
+    }
+
+    /// Low-level tests and Wave A callers may supply raw references, but they
+    /// still lower immediately into the same authoritative provenance value.
     init(
         parts: [SQLPart],
         references: [_SQLPreparationSemanticReference]
     ) {
         self.parts = parts
-        self.references = references
+        provenance = _SQLPreparationSemanticProvenance(references: references)
     }
 }
 
@@ -90,6 +199,30 @@ enum _SQLPreparationSemanticInstantiation {
         return .untrusted(value.parts)
     }
 
+    /// Derives a trusted snapshot only from one exact trusted statement frame.
+    /// Sibling parts remain outside the frame and therefore cannot inherit its
+    /// provenance implicitly.
+    static func trustedTopLevelSnapshot(
+        in parts: [SQLPart]
+    ) -> _SQLPreparationSemanticSnapshot? {
+        guard parts.count == 1,
+              let frame = parts.first as? SQLStructuralFramePart,
+              let provenance = frame.preparationSemanticProvenance else {
+            return nil
+        }
+
+        let snapshot = _SQLPreparationSemanticSnapshot(
+            parts: parts,
+            provenance: provenance
+        )
+        let partOccurrences = trackedOccurrences(in: parts)
+        let referenceOccurrences = provenance.references.map(\.occurrenceId)
+        guard hasOneToOneMultiplicity(partOccurrences, referenceOccurrences) else {
+            return nil
+        }
+        return snapshot
+    }
+
     static func instantiateForSemanticEmbedding(
         _ snapshot: _SQLPreparationSemanticSnapshot
     ) -> Result {
@@ -115,24 +248,20 @@ enum _SQLPreparationSemanticInstantiation {
             remappedIds.insert(freshId)
         }
 
-        let freshParts = remappingOccurrences(
+        guard let freshParts = remappingOccurrences(
             in: snapshot.parts,
             using: remapping
-        )
-        var freshReferences: [_SQLPreparationSemanticReference] = []
-        for reference in snapshot.references {
-            guard let freshId = remapping[reference.occurrenceId] else {
-                return .unavailable
-            }
-            freshReferences.append(
-                _SQLPreparationSemanticReference(occurrenceId: freshId)
-            )
+        ) else {
+            return .unavailable
+        }
+        guard let freshProvenance = snapshot.provenance.remapped(using: remapping) else {
+            return .unavailable
         }
 
         return .complete(
             _SQLPreparationSemanticSnapshot(
                 parts: freshParts,
-                references: freshReferences
+                provenance: freshProvenance
             )
         )
     }
@@ -245,8 +374,8 @@ enum _SQLPreparationSemanticInstantiation {
     private static func remappingOccurrences(
         in parts: [SQLPart],
         using remapping: [SQLPreparationOccurrenceId: SQLPreparationOccurrenceId]
-    ) -> [SQLPart] {
-        parts.map { part in
+    ) -> [SQLPart]? {
+        let remappedParts = parts.map { part -> SQLPart? in
             if let unsafeValue = part as? SQLPartUnsafeValue,
                let occurrenceId = unsafeValue.preparationOccurrenceId,
                let newOccurrenceId = remapping[occurrenceId] {
@@ -256,61 +385,94 @@ enum _SQLPreparationSemanticInstantiation {
             }
 
             if let frame = part as? SQLStructuralFramePart {
+                guard let children = remappingOccurrences(
+                    in: frame.children,
+                    using: remapping
+                ) else {
+                    return nil
+                }
+                let provenance: _SQLPreparationSemanticProvenance?
+                if let sourceProvenance = frame.preparationSemanticProvenance {
+                    guard let remappedProvenance = sourceProvenance.remapped(using: remapping) else {
+                        return nil
+                    }
+                    provenance = remappedProvenance
+                } else {
+                    provenance = nil
+                }
                 return SQLStructuralFramePart(
                     region: frame.region,
                     owners: frame.owners,
-                    children: remappingOccurrences(in: frame.children, using: remapping)
+                    children: children,
+                    preparationSemanticProvenance: provenance
                 )
             }
 
             if let scoped = part as? SQLScopedPart {
+                guard let nestedParts = remappingOccurrences(in: scoped.parts, using: remapping) else {
+                    return nil
+                }
                 return SQLScopedPart(
                     scope: scoped.scope,
-                    parts: remappingOccurrences(in: scoped.parts, using: remapping)
+                    parts: nestedParts
                 )
             }
 
             if let subscriptPart = part as? SQLExpressionSubscriptPart {
+                guard let baseParts = remappingOccurrences(
+                    in: subscriptPart.baseParts,
+                    using: remapping
+                ), let itemParts = remappingOccurrences(
+                    in: subscriptPart.itemParts,
+                    using: remapping
+                ) else {
+                    return nil
+                }
                 return SQLExpressionSubscriptPart(
-                    baseParts: remappingOccurrences(
-                        in: subscriptPart.baseParts,
-                        using: remapping
-                    ),
-                    itemParts: remappingOccurrences(
-                        in: subscriptPart.itemParts,
-                        using: remapping
-                    )
+                    baseParts: baseParts,
+                    itemParts: itemParts
                 )
             }
 
             if let groupBy = part as? SQLGroupByPart {
-                return SQLGroupByPart(
-                    owner: groupBy.owner,
-                    fields: groupBy.fields.map {
-                        remappingOccurrences(in: $0, using: remapping)
+                var fields: [[SQLPart]] = []
+                fields.reserveCapacity(groupBy.fields.count)
+                for field in groupBy.fields {
+                    guard let remappedField = remappingOccurrences(in: field, using: remapping) else {
+                        return nil
                     }
-                )
+                    fields.append(remappedField)
+                }
+                return SQLGroupByPart(owner: groupBy.owner, fields: fields)
             }
 
             if let orderBy = part as? SQLOrderByPart {
-                return SQLOrderByPart(
-                    owner: orderBy.owner,
-                    items: orderBy.items.map {
-                        remappingOccurrences(in: $0, using: remapping)
+                var items: [[SQLPart]] = []
+                items.reserveCapacity(orderBy.items.count)
+                for item in orderBy.items {
+                    guard let remappedItem = remappingOccurrences(in: item, using: remapping) else {
+                        return nil
                     }
-                )
+                    items.append(remappedItem)
+                }
+                return SQLOrderByPart(owner: orderBy.owner, items: items)
             }
 
             if let starReplace = part as? SQLStarReplacePart {
-                let entries = starReplace.entries.map { entry in
-                    StarReplacement(
-                        SQLableParts(
-                            rawParts: remappingOccurrences(
-                                in: entry.expressionParts,
-                                using: remapping
-                            )
-                        ),
-                        as: entry.columnName
+                var entries: [StarReplacement] = []
+                entries.reserveCapacity(starReplace.entries.count)
+                for entry in starReplace.entries {
+                    guard let expressionParts = remappingOccurrences(
+                        in: entry.expressionParts,
+                        using: remapping
+                    ) else {
+                        return nil
+                    }
+                    entries.append(
+                        StarReplacement(
+                            SQLableParts(rawParts: expressionParts),
+                            as: entry.columnName
+                        )
                     )
                 }
                 return SQLStarReplacePart(
@@ -320,13 +482,18 @@ enum _SQLPreparationSemanticInstantiation {
             }
 
             if let lambda = part as? SQLPartLambda {
-                return SQLPartLambda(
-                    parameters: lambda.parameters,
-                    body: remappingOccurrences(in: lambda.body, using: remapping)
-                )
+                guard let body = remappingOccurrences(in: lambda.body, using: remapping) else {
+                    return nil
+                }
+                return SQLPartLambda(parameters: lambda.parameters, body: body)
             }
 
             return part
         }
+
+        guard remappedParts.allSatisfy({ $0 != nil }) else {
+            return nil
+        }
+        return remappedParts.compactMap { $0 }
     }
 }
