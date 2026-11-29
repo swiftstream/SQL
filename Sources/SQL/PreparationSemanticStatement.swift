@@ -52,13 +52,57 @@ enum _SQLPreparationProjectionShape {
     }
 }
 
-enum _SQLPreparationStatementShape {
+indirect enum _SQLPreparationStatementShape {
     case selectCandidate(_SQLPreparationProjectionShape)
     case directSelect(
         relation: SQLPreparationRelationReference,
         projection: _SQLPreparationProjectionShape
     )
+    case insertCandidate(
+        relation: SQLPreparationRelationReference,
+        columns: [SQLPreparationColumnReference]
+    )
+    case insertAwaitingValues(
+        relation: SQLPreparationRelationReference,
+        columns: [SQLPreparationColumnReference]
+    )
+    case directInsert(
+        relation: SQLPreparationRelationReference,
+        values: [_SQLPreparationDMLBinding]
+    )
+    case updateCandidate(relation: SQLPreparationRelationReference)
+    case updateAwaitingSet(relation: SQLPreparationRelationReference)
+    case directUpdate(
+        relation: SQLPreparationRelationReference,
+        assignments: [_SQLPreparationDMLBinding]
+    )
+    case directDelete(relation: SQLPreparationRelationReference)
+    case returningPending(retained: _SQLPreparationStatementShape)
     case unavailable
+}
+
+/// A DML value's exact emitted column and optional tracked unsafe occurrence.
+/// Numeric prepared binding indices are resolved only from renderer dispositions.
+struct _SQLPreparationDMLBinding {
+    let column: SQLPreparationColumnReference
+    let occurrenceId: SQLPreparationOccurrenceId?
+}
+
+/// One Row field's exact semantic embedding at the declarative INSERT
+/// boundary. The declarative Insert is the only place where Row fields are
+/// lowered into statement-owned semantics: nothing here re-evaluates a field
+/// value, no Row-local or Insert-local fresh-ID dictionary exists, and
+/// trusted predicate sidecars are freshened by the central instantiation.
+struct _SQLPreparationInsertFieldEmbedding {
+    /// The exact parts this field contributes to the Insert statement.
+    let parts: [SQLPart]
+    /// The direct target binding handle, when this field is one exact bind.
+    let bindingOccurrenceId: SQLPreparationOccurrenceId?
+    /// Trusted references owned by the final statement provenance.
+    let references: [_SQLPreparationSemanticReference]
+    /// False when the field is an untrusted expression and no target
+    /// relationship precision may be invented for it.
+    let isExactMapping: Bool
 }
 
 /// Statement-level facts share the single provenance payload with any tracked
@@ -81,18 +125,84 @@ struct _SQLPreparationStatementPayload {
     func publicStatementTrace(
         dispositions: [SQLPreparationOccurrenceId: SQLUnsafeValueOccurrence.Disposition]
     ) -> SQLPreparationStatementTrace? {
-        guard case .directSelect(let relation, let projection) = shape else {
+        switch shape {
+        case .directInsert(let relation, let values):
+            var publicValues: [SQLPreparationColumnBinding] = []
+            publicValues.reserveCapacity(values.count)
+            for value in values {
+                let bindingIndex: Int?
+                if let occurrenceId = value.occurrenceId {
+                    guard let disposition = dispositions[occurrenceId] else {
+                        return nil
+                    }
+                    switch disposition {
+                    case .bound(let index): bindingIndex = index
+                    case .notBound: bindingIndex = nil
+                    }
+                } else {
+                    bindingIndex = nil
+                }
+                publicValues.append(SQLPreparationColumnBinding(
+                    column: value.column,
+                    bindingIndex: bindingIndex
+                ))
+            }
+            return .directInsert(SQLPreparationInsertTrace(
+                relation: relation,
+                values: publicValues
+            ))
+        case .directUpdate(let relation, let assignments):
+            guard let predicate = publicPredicateTrace(dispositions: dispositions) else {
+                return nil
+            }
+            var publicAssignments: [SQLPreparationColumnBinding] = []
+            publicAssignments.reserveCapacity(assignments.count)
+            for assignment in assignments {
+                let bindingIndex: Int?
+                if let occurrenceId = assignment.occurrenceId {
+                    guard let disposition = dispositions[occurrenceId] else {
+                        return nil
+                    }
+                    switch disposition {
+                    case .bound(let index): bindingIndex = index
+                    case .notBound: bindingIndex = nil
+                    }
+                } else {
+                    bindingIndex = nil
+                }
+                publicAssignments.append(SQLPreparationColumnBinding(
+                    column: assignment.column,
+                    bindingIndex: bindingIndex
+                ))
+            }
+            return .directUpdate(SQLPreparationUpdateTrace(
+                relation: relation,
+                assignments: publicAssignments,
+                predicate: predicate
+            ))
+        case .directDelete(let relation):
+            guard let predicate = publicPredicateTrace(dispositions: dispositions) else {
+                return nil
+            }
+            return .directDelete(SQLPreparationDeleteTrace(
+                relation: relation,
+                predicate: predicate
+            ))
+        case .directSelect(let relation, let projection):
+            guard let predicate = publicPredicateTrace(dispositions: dispositions) else {
+                return nil
+            }
+            return .directSelect(SQLPreparationSelectTrace(
+                relation: relation,
+                projection: projection.publicTrace,
+                predicate: predicate
+            ))
+        case .returningPending:
+            return .unavailable
+        case .selectCandidate, .insertCandidate, .insertAwaitingValues,
+             .updateCandidate, .updateAwaitingSet, .unavailable:
             return .unavailable
         }
-        guard let predicate = publicPredicateTrace(dispositions: dispositions) else {
-            return nil
-        }
-
-        return .directSelect(SQLPreparationSelectTrace(
-            relation: relation,
-            projection: projection.publicTrace,
-            predicate: predicate
-        ))
     }
 
     private func publicPredicateTrace(
@@ -148,6 +258,456 @@ struct _SQLPreparationStatementPayload {
 /// captures its children. The renderer consumes this already-owned shape and
 /// does not rediscover it from rendered SQL.
 enum _SQLPreparationStatementComposition {
+    static func insertCandidateProvenance(
+        from baseParts: [SQLPart],
+        relation: SQLPreparationRelationReference?,
+        columns: [SQLPreparationColumnReference]?
+    ) -> _SQLPreparationSemanticProvenance? {
+        guard baseParts.count == 1,
+              let frame = baseParts.first as? SQLStructuralFramePart,
+              frame.region == .statement,
+              frame.children.isEmpty,
+              frame.owners.isEmpty,
+              let relation,
+              let columns,
+              !columns.isEmpty else {
+            return nil
+        }
+        return _SQLPreparationSemanticProvenance(
+            statementPayload: _SQLPreparationStatementPayload(
+                connectionContext: .preserving,
+                shape: .insertCandidate(relation: relation, columns: columns)
+            ),
+            references: []
+        )
+    }
+
+    static func valuesKeywordProvenance(
+        from baseParts: [SQLPart]
+    ) -> _SQLPreparationSemanticProvenance? {
+        guard baseParts.count == 1,
+              let frame = baseParts.first as? SQLStructuralFramePart,
+              frame.region == .statement,
+              let existing = frame.preparationSemanticProvenance,
+              let payload = existing.statementPayload,
+              case .insertCandidate(let relation, let columns) = payload.shape else {
+            return nil
+        }
+        return _SQLPreparationSemanticProvenance(
+            statementPayload: _SQLPreparationStatementPayload(
+                connectionContext: payload.connectionContext,
+                shape: .insertAwaitingValues(relation: relation, columns: columns)
+            ),
+            references: existing.references
+        )
+    }
+
+    static func isAwaitingInsertValues(in parts: [SQLPart]) -> Bool {
+        guard parts.count == 1,
+              let frame = parts.first as? SQLStructuralFramePart,
+              let payload = frame.preparationSemanticProvenance?.statementPayload,
+              case .insertAwaitingValues = payload.shape else {
+            return false
+        }
+        return true
+    }
+
+    static func awaitingInsertColumns(
+        in parts: [SQLPart]
+    ) -> [SQLPreparationColumnReference]? {
+        guard parts.count == 1,
+              let frame = parts.first as? SQLStructuralFramePart,
+              let payload = frame.preparationSemanticProvenance?.statementPayload,
+              case .insertAwaitingValues(_, let columns) = payload.shape else {
+            return nil
+        }
+        return columns
+    }
+
+    /// The one INSERT non-bind classifier for both declarative and fluent
+    /// INSERT: exactly one part from the closed structurally safe atom set,
+    /// which never consumes a bind slot.
+    static func isKnownNonBindInsertValue(_ parts: [SQLPart]) -> Bool {
+        guard parts.count == 1, let part = parts.first else { return false }
+        return part is SQLPartSafeValue
+            || part is SQLPartBool
+            || part is SQLPartNull
+            || part is SQLPartDate
+    }
+
+    static func directInsertProvenance(
+        from baseParts: [SQLPart],
+        bindings: [_SQLPreparationDMLBinding],
+        references: [_SQLPreparationSemanticReference],
+        canFinalize: Bool
+    ) -> _SQLPreparationSemanticProvenance? {
+        guard baseParts.count == 1,
+              let frame = baseParts.first as? SQLStructuralFramePart,
+              frame.region == .statement,
+              let existing = frame.preparationSemanticProvenance,
+              let payload = existing.statementPayload,
+              case .insertAwaitingValues(let relation, let columns) = payload.shape else {
+            return nil
+        }
+        let isValid = canFinalize && !bindings.isEmpty && bindings.count == columns.count
+        let shape: _SQLPreparationStatementShape = isValid
+            ? .directInsert(relation: relation, values: bindings)
+            : .unavailable
+        return _SQLPreparationSemanticProvenance(
+            statementPayload: _SQLPreparationStatementPayload(
+                connectionContext: isValid ? payload.connectionContext : .unknown,
+                shape: shape
+            ),
+            references: existing.references + references
+        )
+    }
+
+    /// Establishes the private UPDATE target candidate only from one exact
+    /// clean statement frame and exactly one direct structural relation.
+    /// Multi-target or non-structural targets stay outside the candidate.
+    static func updateCandidateProvenance(
+        from baseParts: [SQLPart],
+        relation: SQLPreparationRelationReference?
+    ) -> _SQLPreparationSemanticProvenance? {
+        guard baseParts.count == 1,
+              let frame = baseParts.first as? SQLStructuralFramePart,
+              frame.region == .statement,
+              frame.children.isEmpty,
+              frame.owners.isEmpty,
+              let relation else {
+            return nil
+        }
+        return _SQLPreparationSemanticProvenance(
+            statementPayload: _SQLPreparationStatementPayload(
+                connectionContext: .preserving,
+                shape: .updateCandidate(relation: relation)
+            ),
+            references: []
+        )
+    }
+
+    /// The SQL-owned `.set` keyword transition: it consumes exactly one
+    /// existing private UPDATE target candidate and keeps every other shape
+    /// outside the SET-awaiting state.
+    static func setKeywordProvenance(
+        from baseParts: [SQLPart]
+    ) -> _SQLPreparationSemanticProvenance? {
+        guard baseParts.count == 1,
+              let frame = baseParts.first as? SQLStructuralFramePart,
+              frame.region == .statement,
+              let existing = frame.preparationSemanticProvenance,
+              let payload = existing.statementPayload,
+              case .updateCandidate(let relation) = payload.shape else {
+            return nil
+        }
+        return _SQLPreparationSemanticProvenance(
+            statementPayload: _SQLPreparationStatementPayload(
+                connectionContext: payload.connectionContext,
+                shape: .updateAwaitingSet(relation: relation)
+            ),
+            references: existing.references
+        )
+    }
+
+    static func isAwaitingUpdateSet(in parts: [SQLPart]) -> Bool {
+        guard parts.count == 1,
+              let frame = parts.first as? SQLStructuralFramePart,
+              let payload = frame.preparationSemanticProvenance?.statementPayload,
+              case .updateAwaitingSet = payload.shape else {
+            return false
+        }
+        return true
+    }
+
+    /// Finalizes direct UPDATE assignment detail only from the trusted
+    /// SET-awaiting state. Unsupported or partial assignment sets keep their
+    /// already owned references but lose all direct UPDATE precision.
+    static func directUpdateProvenance(
+        from baseParts: [SQLPart],
+        assignments: [_SQLPreparationDMLBinding],
+        references: [_SQLPreparationSemanticReference],
+        canFinalize: Bool
+    ) -> _SQLPreparationSemanticProvenance? {
+        guard baseParts.count == 1,
+              let frame = baseParts.first as? SQLStructuralFramePart,
+              frame.region == .statement,
+              let existing = frame.preparationSemanticProvenance,
+              let payload = existing.statementPayload,
+              case .updateAwaitingSet(let relation) = payload.shape else {
+            return nil
+        }
+        let isValid = canFinalize && !assignments.isEmpty
+        let shape: _SQLPreparationStatementShape = isValid
+            ? .directUpdate(relation: relation, assignments: assignments)
+            : .unavailable
+        return _SQLPreparationSemanticProvenance(
+            statementPayload: _SQLPreparationStatementPayload(
+                connectionContext: isValid ? payload.connectionContext : .unknown,
+                shape: shape
+            ),
+            references: existing.references + references
+        )
+    }
+
+    /// Establishes direct DELETE detail only from one exact clean statement
+    /// frame plus exactly one direct structural relation. Raw, custom, or
+    /// non-structural targets stay outside the semantic path, and WHERE
+    /// provenance is reused unchanged from the accepted Wave C model.
+    static func directDeleteProvenance(
+        from baseParts: [SQLPart],
+        relation: SQLPreparationRelationReference?
+    ) -> _SQLPreparationSemanticProvenance? {
+        guard baseParts.count == 1,
+              let frame = baseParts.first as? SQLStructuralFramePart,
+              frame.region == .statement,
+              frame.children.isEmpty,
+              frame.owners.isEmpty,
+              let relation else {
+            return nil
+        }
+        return _SQLPreparationSemanticProvenance(
+            statementPayload: _SQLPreparationStatementPayload(
+                connectionContext: .preserving,
+                shape: .directDelete(relation: relation)
+            ),
+            references: []
+        )
+    }
+
+    /// Only finalized direct DML shapes are retained across the SQL-owned
+    /// RETURNING pending state. Candidates, awaiting states, and unavailable
+    /// shapes are never retained.
+    private static func isRetainableDMLShape(
+        _ shape: _SQLPreparationStatementShape
+    ) -> Bool {
+        switch shape {
+        case .directInsert, .directUpdate, .directDelete:
+            return true
+        case .selectCandidate, .directSelect, .insertCandidate,
+             .insertAwaitingValues, .updateCandidate, .updateAwaitingSet,
+             .returningPending, .unavailable:
+            return false
+        }
+    }
+
+    /// Step 1 of the SQL-owned RETURNING * transition for one exact framed
+    /// fluent DML statement: retain the trusted direct DML shape privately and
+    /// expose no public statement detail while RETURNING is pending.
+    static func returningPendingProvenance(
+        from baseParts: [SQLPart]
+    ) -> _SQLPreparationSemanticProvenance? {
+        guard baseParts.count == 1,
+              let frame = baseParts.first as? SQLStructuralFramePart,
+              frame.region == .statement,
+              let existing = frame.preparationSemanticProvenance,
+              let payload = existing.statementPayload,
+              isRetainableDMLShape(payload.shape) else {
+            return nil
+        }
+        return _SQLPreparationSemanticProvenance(
+            statementPayload: _SQLPreparationStatementPayload(
+                connectionContext: payload.connectionContext,
+                shape: .returningPending(retained: payload.shape),
+                predicateShape: payload.predicateShape
+            ),
+            references: existing.references
+        )
+    }
+
+    /// Step 1 for one exact trusted flat DML carrier: the snapshot stays flat,
+    /// the RETURNING keyword bytes are appended to the already-owned parts,
+    /// and the retained direct DML shape is carried in the pending payload.
+    static func returningPendingCarrierSnapshot(
+        from snapshot: _SQLPreparationSemanticSnapshot
+    ) -> _SQLPreparationSemanticSnapshot? {
+        guard let payload = snapshot.provenance.statementPayload,
+              isRetainableDMLShape(payload.shape) else {
+            return nil
+        }
+        let pending = _SQLPreparationSemanticProvenance(
+            statementPayload: _SQLPreparationStatementPayload(
+                connectionContext: payload.connectionContext,
+                shape: .returningPending(retained: payload.shape),
+                predicateShape: payload.predicateShape
+            ),
+            references: snapshot.provenance.references
+        )
+        return _SQLPreparationSemanticSnapshot(
+            parts: snapshot.parts + continuationTail(
+                for: snapshot.parts,
+                appending: SQLPartOperator.returning
+            ),
+            provenance: pending
+        )
+    }
+
+    /// Step 2 for one exact framed RETURNING-pending DML statement: only the
+    /// SQL-owned canonical star restore path consumes the pending state and
+    /// re-exposes the retained prior direct DML shape with the same context
+    /// and the same occurrence/reference graph. No new bind is created.
+    static func returningAsteriskProvenance(
+        from baseParts: [SQLPart]
+    ) -> _SQLPreparationSemanticProvenance? {
+        guard baseParts.count == 1,
+              let frame = baseParts.first as? SQLStructuralFramePart,
+              frame.region == .statement,
+              let existing = frame.preparationSemanticProvenance,
+              let payload = existing.statementPayload,
+              case .returningPending(let retained) = payload.shape else {
+            return nil
+        }
+        return _SQLPreparationSemanticProvenance(
+            statementPayload: _SQLPreparationStatementPayload(
+                connectionContext: payload.connectionContext,
+                shape: retained,
+                predicateShape: payload.predicateShape
+            ),
+            references: existing.references
+        )
+    }
+
+    /// Step 2 for one exact trusted flat RETURNING-pending DML carrier: the
+    /// snapshot stays flat and the canonical star bytes restore the retained
+    /// prior direct DML shape.
+    static func returningAsteriskCarrierSnapshot(
+        from snapshot: _SQLPreparationSemanticSnapshot
+    ) -> _SQLPreparationSemanticSnapshot? {
+        guard let payload = snapshot.provenance.statementPayload,
+              case .returningPending(let retained) = payload.shape else {
+            return nil
+        }
+        let restored = _SQLPreparationSemanticProvenance(
+            statementPayload: _SQLPreparationStatementPayload(
+                connectionContext: payload.connectionContext,
+                shape: retained,
+                predicateShape: payload.predicateShape
+            ),
+            references: snapshot.provenance.references
+        )
+        return _SQLPreparationSemanticSnapshot(
+            parts: snapshot.parts + continuationTail(
+                for: snapshot.parts,
+                appending: SQLPartOperator.canonicalUnqualifiedStar()
+            ),
+            provenance: restored
+        )
+    }
+
+    /// Mirrors the established normalized continuation spacing: the appended
+    /// keyword is preceded by one space unless the receiver already ends with
+    /// one.
+    private static func continuationTail(
+        for parts: [SQLPart],
+        appending keyword: SQLPartOperator
+    ) -> [SQLPart] {
+        if let last = parts.last as? SQLPartOperator, last._value == " " {
+            return [keyword]
+        }
+        return [SQLPartOperator.space, keyword]
+    }
+    ///
+    /// - Default emits the existing DEFAULT marker with no bind consumed.
+    /// - Exactly one ordinary untracked unsafe value is tagged on the exact
+    ///   emitted occurrence and becomes the direct binding handle.
+    /// - One supported structurally safe non-bind atom keeps nil binding.
+    /// - An authorized trusted predicate sidecar is instantiated through the
+    ///   central embedding exactly once; its fresh parts are the field's exact
+    ///   emission and all fresh references join the statement provenance with
+    ///   nil target binding, because nested predicate bind occurrences are
+    ///   bookkeeping references only and never target binding handles.
+    /// - Any other expression gains no invented precision.
+    static func declarativeInsertFieldEmbedding(
+        value: RowFieldValue,
+        trustedPredicateSnapshot: _SQLPreparationSemanticSnapshot?
+    ) -> _SQLPreparationInsertFieldEmbedding {
+        if let snapshot = trustedPredicateSnapshot {
+            switch _SQLPreparationSemanticInstantiation.instantiateForSemanticEmbedding(snapshot) {
+            case .complete(let freshSnapshot):
+                return _SQLPreparationInsertFieldEmbedding(
+                    parts: freshSnapshot.parts,
+                    bindingOccurrenceId: nil,
+                    references: freshSnapshot.references,
+                    isExactMapping: true
+                )
+            case .unavailable:
+                return _SQLPreparationInsertFieldEmbedding(
+                    parts: snapshot.parts,
+                    bindingOccurrenceId: nil,
+                    references: [],
+                    isExactMapping: false
+                )
+            }
+        }
+
+        switch value {
+        case .defaultKeyword:
+            return _SQLPreparationInsertFieldEmbedding(
+                parts: [SQLPartOperator("DEFAULT")],
+                bindingOccurrenceId: nil,
+                references: [],
+                isExactMapping: true
+            )
+        case .expression(let fieldParts):
+            if fieldParts.count == 1,
+               let unsafeValue = fieldParts.first as? SQLPartUnsafeValue,
+               unsafeValue.preparationOccurrenceId == nil {
+                let tracked = unsafeValue.trackedForPreparationSemantics()
+                return _SQLPreparationInsertFieldEmbedding(
+                    parts: [tracked.part],
+                    bindingOccurrenceId: tracked.occurrenceId,
+                    references: [
+                        _SQLPreparationSemanticReference(occurrenceId: tracked.occurrenceId)
+                    ],
+                    isExactMapping: true
+                )
+            }
+            if isKnownNonBindInsertValue(fieldParts) {
+                return _SQLPreparationInsertFieldEmbedding(
+                    parts: fieldParts,
+                    bindingOccurrenceId: nil,
+                    references: [],
+                    isExactMapping: true
+                )
+            }
+            return _SQLPreparationInsertFieldEmbedding(
+                parts: fieldParts,
+                bindingOccurrenceId: nil,
+                references: [],
+                isExactMapping: false
+            )
+        }
+    }
+
+    /// Builds the one immutable direct-INSERT provenance for a declarative
+    /// Insert snapshot. Bodies outside the supported shape keep their already
+    /// owned references but lose all direct INSERT precision.
+    static func declarativeInsertProvenance(
+        relation: SQLPreparationRelationReference?,
+        columns: [SQLPreparationColumnReference]?,
+        bindings: [_SQLPreparationDMLBinding],
+        references: [_SQLPreparationSemanticReference],
+        canFinalize: Bool
+    ) -> _SQLPreparationSemanticProvenance {
+        let isValid = canFinalize
+            && relation != nil
+            && columns != nil
+            && !bindings.isEmpty
+            && bindings.count == columns?.count
+        let shape: _SQLPreparationStatementShape
+        if isValid, let relation {
+            shape = .directInsert(relation: relation, values: bindings)
+        } else {
+            shape = .unavailable
+        }
+        return _SQLPreparationSemanticProvenance(
+            statementPayload: _SQLPreparationStatementPayload(
+                connectionContext: isValid ? .preserving : .unknown,
+                shape: shape
+            ),
+            references: references
+        )
+    }
+
     static func joinProvenance(
         from baseParts: [SQLPart],
         joinIsContextSafe: Bool,
@@ -535,6 +1095,30 @@ enum _SQLPreparationSQLBuilderSemanticReducer {
                 return _SQLPreparationSQLBuilderFragment(
                     parts: only.parts,
                     kind: .untrusted
+                )
+            }
+            // A trusted flat statement carrier was already freshened once by
+            // the central carrier capture. Wrap that already-freshened flat
+            // statement into trusted statement-frame semantics generically,
+            // without a second parts evaluation, a second freshening, or any
+            // rendered-token rediscovery of the statement kind.
+            if case .statement = only.kind,
+               let snapshot = only.semanticSnapshot,
+               snapshot.provenance.statementPayload != nil {
+                let wrappedParts: [SQLPart] = [
+                    SQLStructuralFramePart(
+                        region: .statement,
+                        children: only.parts,
+                        preparationSemanticProvenance: snapshot.provenance
+                    )
+                ]
+                return _SQLPreparationSQLBuilderFragment(
+                    parts: wrappedParts,
+                    kind: .statement,
+                    semanticSnapshot: _SQLPreparationSemanticSnapshot(
+                        parts: wrappedParts,
+                        provenance: snapshot.provenance
+                    )
                 )
             }
             let statement = _SQLStructuralComposition.statementFrame(for: SQLableParts(rawParts: only.parts))

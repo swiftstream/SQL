@@ -11,7 +11,18 @@ import Foundation
 
 extension SQLable {
     public var set: SQLable {
-        var parts = self.parts
+        let baseParts = self.parts
+        let provenance = _SQLPreparationStatementComposition.setKeywordProvenance(
+            from: baseParts
+        )
+        if let provenance {
+            return _SQLStructuralComposition.semanticallyAppending(
+                [SQLPartOperator.space, SQLPartOperator.set],
+                to: baseParts,
+                provenance: provenance
+            )
+        }
+        var parts = baseParts
         parts.appendSpaceIfNeeded()
         parts.append(o: .set)
         return _SQLStructuralComposition.reconstructingSequentialContinuation(from: self, resultParts: parts)

@@ -16,13 +16,22 @@ extension SQLable {
     }
     
     public func delete(from table: SQLable) -> SQLable {
-        var parts: [SQLPart] = self.parts
-        parts.appendSpaceIfNeeded()
-        parts.append(o: .delete)
-        parts.append(o: .space)
-        parts.append(o: .from)
-        parts.append(o: .space)
-        parts.append(contentsOf: table.parts)
-        return _SQLStructuralComposition.reconstructingSequentialContinuation(from: self, resultParts: parts)
+        let baseParts = parts
+        let deleteBaseParts = _SQLStructuralComposition.semanticallyAppending(
+            [SQLPartOperator.space, SQLPartOperator.delete],
+            to: baseParts,
+            provenance: nil
+        ).parts
+        let tableParts = table.parts
+        let relation = _SQLPreparationStructure.directRelation(in: tableParts)
+        let provenance = _SQLPreparationStatementComposition.directDeleteProvenance(
+            from: baseParts,
+            relation: relation
+        )
+        return _SQLStructuralComposition.semanticallyAppending(
+            [SQLPartOperator.space, SQLPartOperator.from, SQLPartOperator.space] + tableParts,
+            to: deleteBaseParts,
+            provenance: provenance
+        )
     }
 }

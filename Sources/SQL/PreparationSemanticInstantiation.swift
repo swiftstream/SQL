@@ -114,15 +114,79 @@ struct _SQLPreparationSemanticProvenance {
                 }
                 references.append(_SQLPreparationSemanticReference(occurrenceId: occurrenceId))
             }
+            guard let remappedShape = remapStatementShape(
+                statement.shape,
+                using: remapping
+            ) else {
+                return nil
+            }
             let remappedStatement = _SQLPreparationStatementPayload(
                 connectionContext: statement.connectionContext,
-                shape: statement.shape,
+                shape: remappedShape,
                 predicateShape: predicateShape
             )
             return Self(
                 statementPayload: remappedStatement,
                 references: references
             )
+        }
+    }
+
+    private func remapStatementShape(
+        _ shape: _SQLPreparationStatementShape,
+        using remapping: [SQLPreparationOccurrenceId: SQLPreparationOccurrenceId]
+    ) -> _SQLPreparationStatementShape? {
+        switch shape {
+        case .directInsert(let relation, let values):
+            var remappedValues: [_SQLPreparationDMLBinding] = []
+            remappedValues.reserveCapacity(values.count)
+            for value in values {
+                let occurrenceId: SQLPreparationOccurrenceId?
+                if let sourceId = value.occurrenceId {
+                    guard let freshId = remapping[sourceId] else {
+                        return nil
+                    }
+                    occurrenceId = freshId
+                } else {
+                    occurrenceId = nil
+                }
+                remappedValues.append(_SQLPreparationDMLBinding(
+                    column: value.column,
+                    occurrenceId: occurrenceId
+                ))
+            }
+            return .directInsert(relation: relation, values: remappedValues)
+        case .directUpdate(let relation, let assignments):
+            var remappedAssignments: [_SQLPreparationDMLBinding] = []
+            remappedAssignments.reserveCapacity(assignments.count)
+            for assignment in assignments {
+                let occurrenceId: SQLPreparationOccurrenceId?
+                if let sourceId = assignment.occurrenceId {
+                    guard let freshId = remapping[sourceId] else {
+                        return nil
+                    }
+                    occurrenceId = freshId
+                } else {
+                    occurrenceId = nil
+                }
+                remappedAssignments.append(_SQLPreparationDMLBinding(
+                    column: assignment.column,
+                    occurrenceId: occurrenceId
+                ))
+            }
+            return .directUpdate(relation: relation, assignments: remappedAssignments)
+        case .directDelete:
+            return shape
+        case .returningPending(let retained):
+            guard let remappedRetained = remapStatementShape(retained, using: remapping) else {
+                return nil
+            }
+            return .returningPending(retained: remappedRetained)
+        case .updateCandidate, .updateAwaitingSet:
+            return shape
+        case .selectCandidate, .directSelect, .insertCandidate,
+             .insertAwaitingValues, .unavailable:
+            return shape
         }
     }
 

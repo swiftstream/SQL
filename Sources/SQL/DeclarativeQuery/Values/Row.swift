@@ -21,19 +21,63 @@ public func Default() -> DefaultFieldRequest {
     DefaultFieldRequest()
 }
 
+/// One Row field's private semantic capture, taken exactly once at Row
+/// construction time before any public flattening.
+///
+/// The `value` is the existing `RowFieldValue` used for rendering. The
+/// optional trusted snapshot is retained only for the closed, non-forgeable
+/// internal predicate carrier family when its existing predicate provenance
+/// is context-safe. Creating, copying, and storing this capture never
+/// freshens occurrence IDs; the declarative Insert is the only semantic
+/// embedding boundary that instantiates the retained snapshot.
+struct _RowFieldSemanticCapture {
+    let value: RowFieldValue
+    let trustedPredicateSnapshot: _SQLPreparationSemanticSnapshot?
+
+    /// Captures one dynamic field. Canonical predicate carriers are read
+    /// through their already-owned snapshot directly without freshening and
+    /// render from `snapshot.parts`; every other field consumes the existing
+    /// public `rowFieldValue` exactly once and retains no trusted sidecar.
+    init(capturing field: any RowField) {
+        if let carrier = field as? any _SQLPreparationPredicateCarrier {
+            let snapshot = carrier._preparationSemanticSnapshot
+            value = .expression(snapshot.parts)
+            trustedPredicateSnapshot = snapshot.provenance.predicateShape?.isContextSafe == true
+                ? snapshot
+                : nil
+            return
+        }
+        value = field.rowFieldValue
+        trustedPredicateSnapshot = nil
+    }
+
+    init(
+        value: RowFieldValue,
+        trustedPredicateSnapshot: _SQLPreparationSemanticSnapshot? = nil
+    ) {
+        self.value = value
+        self.trustedPredicateSnapshot = trustedPredicateSnapshot
+    }
+}
+
 public struct Row: SQLable {
-    let fields: [RowFieldValue]
+    let fieldCaptures: [_RowFieldSemanticCapture]
+
+    /// The same `[RowFieldValue]` sequence existing owners and tests consume.
+    var fields: [RowFieldValue] {
+        fieldCaptures.map(\.value)
+    }
 
     public init(@RowBuilder _ body: () -> RowBuilder.Result) {
-        self.init(fields: body().fields)
+        self.init(fieldCaptures: body().captures)
     }
 
     public init(_ first: any RowField, _ rest: any RowField...) {
-        self.init(fields: ([first] + rest).map { $0.rowFieldValue })
+        self.init(fieldCaptures: ([first] + rest).map { _RowFieldSemanticCapture(capturing: $0) })
     }
 
-    init(fields: [RowFieldValue]) {
-        self.fields = fields
+    init(fieldCaptures: [_RowFieldSemanticCapture]) {
+        self.fieldCaptures = fieldCaptures
     }
 
     public var parts: [SQLPart] {

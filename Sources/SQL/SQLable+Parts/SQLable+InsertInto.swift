@@ -102,7 +102,79 @@ extension SQLable {
         insertInto(table, fields: fields)
     }
     public func insertInto(_ table: SQLable, fields: [SQLable]) -> SQLable {
-        insert.into[table: table].fields(fields)
+        let baseParts = parts
+        let targetParts: [SQLPart]
+        if let name = table as? String {
+            targetParts = [SQLPartTable(name)]
+        } else {
+            targetParts = table.parts
+        }
+        let insertBaseParts = _SQLStructuralComposition.semanticallyAppending(
+            [
+                SQLPartOperator.space,
+                SQLPartOperator.insert,
+                SQLPartOperator.space,
+                SQLPartOperator.into,
+                SQLPartOperator.space
+            ] + targetParts,
+            to: baseParts,
+            provenance: nil
+        ).parts
+
+        var emittedColumns: [SQLPart] = []
+        var semanticColumns: [SQLPreparationColumnReference] = []
+        var fieldsAreKnown = !fields.isEmpty
+        for field in fields {
+            let fieldParts = field.parts
+            let emitted: SQLPart?
+            if let keyPath = fieldParts.first as? SQLKeyPathable,
+               let lastPath = keyPath.paths.last {
+                emitted = SQLPartColumn(lastPath)
+            } else if let name = field as? String {
+                emitted = SQLPartColumn(name)
+            } else {
+                emitted = nil
+                fieldsAreKnown = false
+            }
+            guard let emitted else { continue }
+            if !emittedColumns.isEmpty {
+                emittedColumns.append(SQLPartOperator.comma)
+                emittedColumns.append(SQLPartOperator.space)
+            }
+            emittedColumns.append(emitted)
+            if let column = emitted as? SQLPartColumn, !column.name.isEmpty {
+                semanticColumns.append(SQLPreparationColumnReference(
+                    catalog: nil,
+                    schema: nil,
+                    table: nil,
+                    column: column.name
+                ))
+            } else {
+                fieldsAreKnown = false
+            }
+        }
+
+        let relation = _SQLPreparationStructure.directRelation(in: targetParts)
+        let columns = fieldsAreKnown && semanticColumns.count == fields.count
+            ? semanticColumns
+            : nil
+        let provenance = _SQLPreparationStatementComposition.insertCandidateProvenance(
+            from: baseParts,
+            relation: relation,
+            columns: columns
+        )
+
+        var tail: [SQLPart] = [
+            SQLPartOperator.space,
+            SQLPartOperator.openBracket
+        ]
+        tail += emittedColumns
+        tail.append(SQLPartOperator.closeBracket)
+        return _SQLStructuralComposition.semanticallyAppending(
+            tail,
+            to: insertBaseParts,
+            provenance: provenance
+        )
     }
 
     /// Appends `INSERT INTO` and a target table without synthesizing an empty

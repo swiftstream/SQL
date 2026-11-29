@@ -8,7 +8,27 @@
 import Foundation
 
 extension SQLable {
+    /// Appends the RETURNING keyword. On a trusted supported DML statement the
+    /// keyword transitions the SQL-owned state to RETURNING-pending: the prior
+    /// direct DML detail is retained privately, no public statement detail is
+    /// exposed, and the rendering stays byte-identical. Non-DML and untrusted
+    /// receivers keep the exact legacy plain append with no trust promotion.
     public var returning: SQLable {
+        let baseParts = self.parts
+        let framedProvenance = _SQLPreparationStatementComposition
+            .returningPendingProvenance(from: baseParts)
+        if let framedProvenance {
+            return _SQLStructuralComposition.semanticallyAppending(
+                [SQLPartOperator.space, SQLPartOperator.returning],
+                to: baseParts,
+                provenance: framedProvenance
+            )
+        }
+        if let carrier = self as? any _SQLPreparationSemanticCarrier,
+           let pending = _SQLPreparationStatementComposition
+               .returningPendingCarrierSnapshot(from: carrier._preparationSemanticSnapshot) {
+            return _SQLPreparationSemanticValue(snapshot: pending)
+        }
         return structurallyAppending(SQLableParts(parts: [
             SQLPartOperator.space,
             .returning,

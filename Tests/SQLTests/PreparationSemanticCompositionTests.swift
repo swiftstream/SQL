@@ -542,10 +542,13 @@ struct PreparationSemanticCompositionTests {
         #expect(declarative.prepareObserving(CompositionCustomDialect()).preparationTrace == .unavailable)
     }
 
-    @Test("SQLBuilder adds no DML preparation semantics")
-    func sqlBuilderDoesNotAddDMLSemantics() {
+    @Test("Incomplete SQL-owned DML candidate exposes no direct statement precision")
+    func incompleteDMLCandidateExposesNoDirectStatementPrecision() throws {
         let insert = SQL.insertInto(DB.Table("events"), fields: DB.Column("id"))
-        #expect(insert.prepareObserving(.psql).preparationTrace == .unavailable)
+        let semantics = try #require(completeSemantics(insert.prepareObserving(.psql)))
+        #expect(semantics.preparedBindingCount == 0)
+        #expect(semantics.connectionContext == .preserving)
+        #expect(semantics.statement == .unavailable)
     }
 
     @Test("Nested declarative SELECT retains its hidden statement frame")
