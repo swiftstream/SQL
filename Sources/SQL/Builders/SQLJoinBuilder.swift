@@ -9,52 +9,68 @@ import Foundation
 
 public struct JoinMode {
     let parts: [SQLPartOperator]
+    let hasCanonicalProvenance: Bool
+    let allowsNoCondition: Bool
     
     public init (_ parts: SQLPartOperator...) {
         self.parts = parts
+        self.hasCanonicalProvenance = false
+        self.allowsNoCondition = false
     }
     
     public init (_ parts: [SQLPartOperator]) {
         self.parts = parts
+        self.hasCanonicalProvenance = false
+        self.allowsNoCondition = false
+    }
+
+    private init(canonicalParts parts: [SQLPartOperator], allowsNoCondition: Bool = false) {
+        self.parts = parts
+        self.hasCanonicalProvenance = true
+        self.allowsNoCondition = allowsNoCondition
+    }
+
+    private static func canonical(_ parts: SQLPartOperator..., allowsNoCondition: Bool = false) -> JoinMode {
+        JoinMode(canonicalParts: parts, allowsNoCondition: allowsNoCondition)
     }
     
-    public static var none: JoinMode { .init(.join) }
+    public static var none: JoinMode { .canonical(.join) }
     
-    public static var left: JoinMode { .init(.left, .space, .join) }
-    public static var leftLateral: JoinMode { .init(.left, .space, .join, .space, .lateral) }
+    public static var left: JoinMode { .canonical(.left, .space, .join) }
+    public static var leftLateral: JoinMode { .canonical(.left, .space, .join, .space, .lateral) }
     
-    public static var leftOuter: JoinMode { .init(.left, .space, .outer, .space, .join) }
-    public static var leftOuterLateral: JoinMode { .init(.left, .space, .outer, .space, .join, .space, .lateral) }
+    public static var leftOuter: JoinMode { .canonical(.left, .space, .outer, .space, .join) }
+    public static var leftOuterLateral: JoinMode { .canonical(.left, .space, .outer, .space, .join, .space, .lateral) }
 
-    public static var right: JoinMode { .init(.right, .space, .join) }
-    public static var rightLateral: JoinMode { .init(.right, .space, .join, .space, .lateral) }
+    public static var right: JoinMode { .canonical(.right, .space, .join) }
+    public static var rightLateral: JoinMode { .canonical(.right, .space, .join, .space, .lateral) }
 
-    public static var rightOuter: JoinMode { .init(.right, .space, .outer, .space, .join) }
-    public static var rightOuterLateral: JoinMode { .init(.right, .space, .outer, .space, .join, .space, .lateral) }
+    public static var rightOuter: JoinMode { .canonical(.right, .space, .outer, .space, .join) }
+    public static var rightOuterLateral: JoinMode { .canonical(.right, .space, .outer, .space, .join, .space, .lateral) }
 
-    public static var inner: JoinMode { .init(.inner, .space, .join) }
-    public static var outer: JoinMode { .init(.outer, .space, .join) }
+    public static var inner: JoinMode { .canonical(.inner, .space, .join) }
+    public static var outer: JoinMode { .canonical(.outer, .space, .join) }
     
-    public static var cross: JoinMode { .init(.cross, .space, .join) }
-    public static var crossLateral: JoinMode { .init(.cross, .space, .join, .space, .lateral) }
+    public static var cross: JoinMode { .canonical(.cross, .space, .join, allowsNoCondition: true) }
+    public static var crossLateral: JoinMode { .canonical(.cross, .space, .join, .space, .lateral, allowsNoCondition: true) }
 
-    public static var full: JoinMode { .init(.custom("FULL"), .space, .join) }
-    public static var fullOuter: JoinMode { .init(.custom("FULL"), .space, .outer, .space, .join) }
+    public static var full: JoinMode { .canonical(.custom("FULL"), .space, .join) }
+    public static var fullOuter: JoinMode { .canonical(.custom("FULL"), .space, .outer, .space, .join) }
 
-    public static var semi: JoinMode { .init(.custom("SEMI"), .space, .join) }
-    public static var anti: JoinMode { .init(.custom("ANTI"), .space, .join) }
+    public static var semi: JoinMode { .canonical(.custom("SEMI"), .space, .join) }
+    public static var anti: JoinMode { .canonical(.custom("ANTI"), .space, .join) }
 
-    public static var asOf: JoinMode { .init(.custom("ASOF"), .space, .join) }
-    public static var asOfLeft: JoinMode { .init(.custom("ASOF"), .space, .left, .space, .join) }
+    public static var asOf: JoinMode { .canonical(.custom("ASOF"), .space, .join) }
+    public static var asOfLeft: JoinMode { .canonical(.custom("ASOF"), .space, .left, .space, .join) }
 
-    public static var positional: JoinMode { .init(.custom("POSITIONAL"), .space, .join) }
-    public static var natural: JoinMode { .init(.custom("NATURAL"), .space, .join) }
-    public static var naturalInner: JoinMode { .init(.custom("NATURAL"), .space, .inner, .space, .join) }
-    public static var naturalLeft: JoinMode { .init(.custom("NATURAL"), .space, .left, .space, .join) }
-    public static var naturalRight: JoinMode { .init(.custom("NATURAL"), .space, .right, .space, .join) }
-    public static var naturalFull: JoinMode { .init(.custom("NATURAL"), .space, .custom("FULL"), .space, .join) }
+    public static var positional: JoinMode { .canonical(.custom("POSITIONAL"), .space, .join, allowsNoCondition: true) }
+    public static var natural: JoinMode { .canonical(.custom("NATURAL"), .space, .join, allowsNoCondition: true) }
+    public static var naturalInner: JoinMode { .canonical(.custom("NATURAL"), .space, .inner, .space, .join, allowsNoCondition: true) }
+    public static var naturalLeft: JoinMode { .canonical(.custom("NATURAL"), .space, .left, .space, .join, allowsNoCondition: true) }
+    public static var naturalRight: JoinMode { .canonical(.custom("NATURAL"), .space, .right, .space, .join, allowsNoCondition: true) }
+    public static var naturalFull: JoinMode { .canonical(.custom("NATURAL"), .space, .custom("FULL"), .space, .join, allowsNoCondition: true) }
     public static var naturalFullOuter: JoinMode {
-        .init(.custom("NATURAL"), .space, .custom("FULL"), .space, .outer, .space, .join)
+        .canonical(.custom("NATURAL"), .space, .custom("FULL"), .space, .outer, .space, .join, allowsNoCondition: true)
     }
 }
 
@@ -64,6 +80,55 @@ public struct SQLJoinBuilder: SQLable {
     let matchCondition: SQLable?
     let predicates: SQLable?
     private let usingColumns: [String]?
+
+    struct SemanticCapture {
+        let parts: [SQLPart]
+        let isContextSafe: Bool
+        let references: [_SQLPreparationSemanticReference]
+    }
+
+    struct SourceCapture {
+        let parts: [SQLPart]
+        let isContextSafe: Bool
+        let references: [_SQLPreparationSemanticReference]
+    }
+
+    static func captureSource(_ source: SQLable) -> SourceCapture {
+        let initialCapture = _SQLPreparationSemanticInstantiation.captureForSemanticEmbedding(source)
+        let capture: _SQLPreparationSemanticCapture
+        switch initialCapture {
+        case .trusted:
+            capture = initialCapture
+        case .untrusted, .unavailable:
+            if let snapshot = _SQLPreparationSemanticInstantiation
+                .trustedTopLevelSnapshot(in: initialCapture.parts) {
+                switch _SQLPreparationSemanticInstantiation.instantiateForSemanticEmbedding(snapshot) {
+                case .complete(let freshSnapshot):
+                    capture = .trusted(freshSnapshot)
+                case .unavailable:
+                    capture = initialCapture
+                }
+            } else {
+                capture = initialCapture
+            }
+        }
+        let safeRelation = (source is DB.Table || source is DB.Schema.Table)
+            && _SQLPreparationStructure.directRelation(in: capture.parts) != nil
+        let references: [_SQLPreparationSemanticReference]
+        let safeStatement: Bool
+        if case .trusted(let snapshot) = capture {
+            references = snapshot.provenance.references
+            safeStatement = snapshot.provenance.statementPayload?.connectionContext == .preserving
+        } else {
+            references = []
+            safeStatement = false
+        }
+        return SourceCapture(
+            parts: capture.parts,
+            isContextSafe: safeRelation || safeStatement,
+            references: references
+        )
+    }
     
     public init (_ mode: JoinMode? = nil, _ table: SQLable, on predicates: SQLable? = nil) {
         self.mode = mode ?? .none
@@ -109,21 +174,35 @@ public struct SQLJoinBuilder: SQLable {
     }
     
     public var parts: [SQLPart] {
+        captureSemantic().parts
+    }
+
+    func captureSemantic() -> SemanticCapture {
+        let sourceCapture = Self.captureSource(table)
+        let sourceParts = sourceCapture.parts
+
+        let matchCapture = matchCondition.map {
+            _SQLPreparationSemanticInstantiation.captureForSemanticEmbedding($0)
+        }
+        let predicateCapture = predicates.map {
+            _SQLPreparationSemanticInstantiation.captureForSemanticEmbedding($0)
+        }
+
         var parts: [SQLPart] = []
         parts.appendSpaceIfNeeded()
         parts.append(contentsOf: mode.parts)
         parts.append(o: .space)
-        parts.append(contentsOf: table.parts)
-        if let matchCondition {
+        parts.append(contentsOf: sourceParts)
+        if let matchCapture {
             parts.append(o: .space, .custom("MATCH_CONDITION"), .space, .openBracket)
-            parts.append(contentsOf: matchCondition.parts)
+            parts.append(contentsOf: matchCapture.parts)
             parts.append(o: .closeBracket)
         }
-        if let predicates = predicates {
+        if let predicateCapture {
             parts.append(o: .space)
             parts.append(o: .on)
             parts.append(o: .space)
-            parts.append(contentsOf: predicates.parts)
+            parts.append(contentsOf: predicateCapture.parts)
         } else if let usingColumns = usingColumns {
             parts.append(o: .space)
             parts.append(o: .using)
@@ -138,6 +217,32 @@ public struct SQLJoinBuilder: SQLable {
             }
             parts.append(o: .closeBracket)
         }
-        return parts
+        let predicateSafe = predicateCapture.map(Self.isTrustedContextSafePredicate) ?? true
+        let matchSafe = matchCapture.map(Self.isTrustedContextSafePredicate) ?? true
+        let hasCondition = predicateCapture != nil || usingColumns != nil || matchCapture != nil
+        let conditionSafe = predicateSafe && matchSafe && (hasCondition || mode.allowsNoCondition)
+        let references = sourceCapture.references
+            + (matchCapture.map { Self.semanticReferences(in: $0) } ?? [])
+            + (predicateCapture.map { Self.semanticReferences(in: $0) } ?? [])
+        return SemanticCapture(
+            parts: parts,
+            isContextSafe: mode.hasCanonicalProvenance && sourceCapture.isContextSafe && conditionSafe,
+            references: references
+        )
+    }
+
+    private static func semanticReferences(
+        in capture: _SQLPreparationSemanticCapture
+    ) -> [_SQLPreparationSemanticReference] {
+        guard case .trusted(let snapshot) = capture else { return [] }
+        return snapshot.provenance.references
+    }
+
+    static func isTrustedContextSafePredicate(_ capture: _SQLPreparationSemanticCapture) -> Bool {
+        guard case .trusted(let snapshot) = capture,
+              let shape = snapshot.provenance.predicateShape else {
+            return false
+        }
+        return shape.isContextSafe
     }
 }

@@ -36,20 +36,35 @@ public enum SelectBuilder {
         }
 
         let kind: Kind
+        let references: [_SQLPreparationSemanticReference]
+
+        init(kind: Kind, references: [_SQLPreparationSemanticReference] = []) {
+            self.kind = kind
+            self.references = references
+        }
     }
 
-    public struct Result: SQLable, SQLBuilder.FinalizableItem {
-        private let children: [SQLPart]
+    public struct Result: SQLable, SQLBuilder.FinalizableItem,
+        _SQLPreparationSemanticCarrier, _SQLPreparationSQLBuilderFragmentProviding {
+        let _preparationSemanticSnapshot: _SQLPreparationSemanticSnapshot
 
-        init(children: [SQLPart]) {
-            self.children = children
+        init(snapshot: _SQLPreparationSemanticSnapshot) {
+            self._preparationSemanticSnapshot = snapshot
         }
 
         public var parts: [SQLPart] {
-            [SQLStructuralFramePart(region: .statement, children: children)]
+            _preparationSemanticSnapshot.parts
         }
 
         public func finalize() -> SQLable { self }
+
+        var _sqlBuilderSemanticFragment: _SQLPreparationSQLBuilderFragment {
+            _SQLPreparationSQLBuilderFragment(
+                parts: _preparationSemanticSnapshot.parts,
+                kind: .statement,
+                semanticSnapshot: _preparationSemanticSnapshot
+            )
+        }
     }
 
     /// One snapshotted projection expression, still open for postfix
@@ -59,9 +74,14 @@ public enum SelectBuilder {
         public typealias Continued = ProjectionItem
 
         private let snapshot: [SQLPart]
+        private let references: [_SQLPreparationSemanticReference]
 
-        init(snapshotting parts: [SQLPart]) {
+        init(
+            snapshotting parts: [SQLPart],
+            references: [_SQLPreparationSemanticReference] = []
+        ) {
             self.snapshot = parts
+            self.references = references
         }
 
         public func finalize() -> SQLable {
@@ -69,18 +89,18 @@ public enum SelectBuilder {
         }
 
         public func asElements() -> [Element] {
-            [Element(kind: .projection(snapshot))]
+            [Element(kind: .projection(snapshot), references: references)]
         }
 
         public func addingAlias(_ name: String) -> AliasedProjectionItem {
-            AliasedProjectionItem(projection: snapshot, alias: name)
+            AliasedProjectionItem(projection: snapshot, alias: name, references: references)
         }
 
         public func appendingPostfix(_ request: SQLSelectPostfixRequest) -> ProjectionItem {
             var parts = snapshot
             parts.appendSpaceIfNeeded()
             parts.append(contentsOf: request.parts)
-            return ProjectionItem(snapshotting: parts)
+            return ProjectionItem(snapshotting: parts, references: references)
         }
     }
 
@@ -89,10 +109,16 @@ public enum SelectBuilder {
     public struct AliasedProjectionItem: CurrentState {
         private let projection: [SQLPart]
         private let alias: String
+        private let references: [_SQLPreparationSemanticReference]
 
-        init(projection: [SQLPart], alias: String) {
+        init(
+            projection: [SQLPart],
+            alias: String,
+            references: [_SQLPreparationSemanticReference] = []
+        ) {
             self.projection = projection
             self.alias = alias
+            self.references = references
         }
 
         public func finalize() -> SQLable {
@@ -104,7 +130,7 @@ public enum SelectBuilder {
 
         public func asElements() -> [Element] {
             [
-                Element(kind: .projection(projection)),
+                Element(kind: .projection(projection), references: references),
                 Element(kind: .alias([SQLPartOperator.as, SQLPartOperator.space, SQLPartAlias(alias)]))
             ]
         }
@@ -251,7 +277,27 @@ public enum SelectBuilder {
     // MARK: - Expressions
 
     public static func buildExpression(_ expression: any SQLable) -> ProjectionItem {
-        ProjectionItem(snapshotting: _SQLStructuralComposition.nestedEmbeddingParts(from: expression.parts))
+        let capture = _SQLPreparationSemanticInstantiation.captureForSemanticEmbedding(expression)
+        let references: [_SQLPreparationSemanticReference]
+        if case .trusted(let snapshot) = capture {
+            references = snapshot.references
+        } else {
+            references = []
+        }
+        let projectionParts: [SQLPart]
+        if capture.parts.count == 1,
+           let frame = capture.parts.first as? SQLStructuralFramePart,
+           frame.region == .statement,
+           frame.preparationSemanticProvenance == nil,
+           _SQLPreparationStructure.isCanonicalStar(in: frame.children) {
+            projectionParts = frame.children
+        } else {
+            projectionParts = _SQLStructuralComposition.nestedEmbeddingParts(from: capture.parts)
+        }
+        return ProjectionItem(
+            snapshotting: projectionParts,
+            references: references
+        )
     }
 
     public static func buildExpression(_ modifier: Distinct) -> DistinctItem {
@@ -456,10 +502,14 @@ public enum SelectBuilder {
         children.append(o: .select, .space)
         var hasListItem = false
         var previousCanOwnAlias = false
+        var projectionFields: [[SQLPart]] = []
+        var references: [_SQLPreparationSemanticReference] = []
+        var projectionIsSupported = true
 
         for element in elements {
             switch element.kind {
             case .modifier(let parts, let carriesProjection):
+                projectionIsSupported = false
                 if !hasListItem {
                     children.appendSpaceIfNeeded()
                     children.append(contentsOf: parts)
@@ -490,10 +540,13 @@ public enum SelectBuilder {
                     children.appendSpaceIfNeeded()
                 }
                 children.append(contentsOf: parts)
+                projectionFields.append(parts)
+                references.append(contentsOf: element.references)
                 hasListItem = true
                 previousCanOwnAlias = true
 
             case .alias(let parts):
+                projectionIsSupported = false
                 if previousCanOwnAlias {
                     children.appendSpaceIfNeeded()
                     children.append(contentsOf: parts)
@@ -510,6 +563,28 @@ public enum SelectBuilder {
             }
         }
 
-        return Result(children: children)
+        let projection = projectionIsSupported
+            ? _SQLPreparationStatementComposition.projectionShape(for: projectionFields)
+            : _SQLPreparationProjectionShape.unavailable
+        let provenance = _SQLPreparationStatementComposition.selectProvenance(
+            from: [SQLStructuralFramePart(region: .statement)],
+            projection: projection,
+            references: references
+        ) ?? _SQLPreparationSemanticProvenance(
+            statementPayload: _SQLPreparationStatementPayload(
+                connectionContext: .unknown,
+                shape: .unavailable
+            ),
+            references: references
+        )
+        let frame = SQLStructuralFramePart(
+            region: .statement,
+            children: children,
+            preparationSemanticProvenance: provenance
+        )
+        return Result(snapshot: _SQLPreparationSemanticSnapshot(
+            parts: [frame],
+            provenance: provenance
+        ))
     }
 }

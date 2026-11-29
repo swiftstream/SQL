@@ -2,16 +2,42 @@ import Foundation
 
 /// A typed WHERE clause request: an independently renderable SQL fragment
 /// that may also participate in specialized local builder composition.
-public struct WhereClause: SQLable {
+public struct WhereClause: SQLable, _SQLPreparationSQLBuilderFragmentProviding {
     let predicateParts: [SQLPart]
+    let predicateSemanticCapture: _SQLPreparationSemanticCapture
 
-    init(predicateParts: [SQLPart]) {
-        self.predicateParts = predicateParts
+    init(predicateCapture: _SQLPreparationSemanticCapture) {
+        predicateParts = predicateCapture.parts
+        predicateSemanticCapture = predicateCapture
     }
 
     public var parts: [SQLPart] {
         guard !predicateParts.isEmpty else { return [] }
         return SQL.`where`(SQLableParts(rawParts: predicateParts)).parts
+    }
+
+    var _sqlBuilderSemanticFragment: _SQLPreparationSQLBuilderFragment {
+        let parts = self.parts
+        let snapshot: _SQLPreparationSemanticSnapshot?
+        if case .trusted(let predicateSnapshot) = predicateSemanticCapture {
+            let predicateShape = predicateSnapshot.provenance.predicateShape ?? .unavailable
+            let provenance = _SQLPreparationSemanticProvenance(
+                statementPayload: _SQLPreparationStatementPayload(
+                    connectionContext: .preserving,
+                    shape: .unavailable,
+                    predicateShape: predicateShape
+                ),
+                references: predicateSnapshot.references
+            )
+            snapshot = _SQLPreparationSemanticSnapshot(parts: parts, provenance: provenance)
+        } else {
+            snapshot = nil
+        }
+        return _SQLPreparationSQLBuilderFragment(
+            parts: parts,
+            kind: .whereClause,
+            semanticSnapshot: snapshot
+        )
     }
 }
 
@@ -63,52 +89,110 @@ public struct GroupByClause: SQLable {
 
 /// A typed ORDER BY clause request: an independently renderable SQL fragment
 /// that may also participate in specialized local builder composition.
-public struct OrderByClause: SQLable {
+public struct OrderByClause: SQLable, _SQLPreparationSQLBuilderFragmentProviding {
     let items: [OrderByItem]
+    let isContextSafe: Bool
+    let references: [_SQLPreparationSemanticReference]
 
     init(items: [OrderByItem]) {
-        self.items = items.compactMap { item in
-            let elements = item.elements
-                .map { SQLableParts(rawParts: $0.parts) }
-                .filter { !$0.parts.isEmpty }
-            guard !elements.isEmpty else { return nil }
-            return OrderByItem(elements: elements, direction: item.direction, nulls: item.nulls)
+        var isContextSafe = !items.isEmpty
+        var references: [_SQLPreparationSemanticReference] = []
+        let normalizedItems = items.compactMap { item -> OrderByItem? in
+            let capturedElements = item.elements.compactMap { element -> SQLable? in
+                let capture = _SQLPreparationSemanticInstantiation.captureForSemanticEmbedding(element)
+                if _SQLPreparationStructure.directColumn(in: capture.parts) == nil {
+                    isContextSafe = false
+                }
+                if case .trusted(let snapshot) = capture {
+                    references.append(contentsOf: snapshot.references)
+                }
+                guard !capture.parts.isEmpty else { return nil }
+                return SQLableParts(rawParts: capture.parts)
+            }
+            guard !capturedElements.isEmpty else { return nil }
+            return OrderByItem(elements: capturedElements, direction: item.direction, nulls: item.nulls)
         }
+        self.items = normalizedItems
+        self.isContextSafe = isContextSafe && !normalizedItems.isEmpty
+        self.references = references
     }
 
     public var parts: [SQLPart] {
         guard !items.isEmpty else { return [] }
         return SQL.orderBy(items).parts
     }
+
+    var _sqlBuilderSemanticFragment: _SQLPreparationSQLBuilderFragment {
+        let parts = self.parts
+        return _SQLPreparationSQLBuilderFragment(
+            parts: parts,
+            kind: .clause(isContextSafe: isContextSafe),
+            semanticSnapshot: _SQLPreparationSemanticSnapshot(parts: parts, references: references)
+        )
+    }
 }
 
 /// A typed LIMIT clause request: an independently renderable SQL fragment
 /// that may also participate in specialized local builder composition.
-public struct LimitClause: SQLable {
+public struct LimitClause: SQLable, _SQLPreparationSQLBuilderFragmentProviding {
     let countParts: [SQLPart]
+    let isContextSafe: Bool
+    let references: [_SQLPreparationSemanticReference]
 
-    init(countParts: [SQLPart]) {
-        self.countParts = countParts
+    init(capture: _SQLPreparationSemanticCapture) {
+        self.countParts = capture.parts
+        self.isContextSafe = _SQLPreparationStatementComposition.isSafeLimitOffsetValue(capture.parts)
+        if case .trusted(let snapshot) = capture {
+            self.references = snapshot.references
+        } else {
+            self.references = []
+        }
     }
 
     public var parts: [SQLPart] {
         guard !countParts.isEmpty else { return [] }
         return SQL.limit(SQLableParts(rawParts: countParts)).parts
     }
+
+    var _sqlBuilderSemanticFragment: _SQLPreparationSQLBuilderFragment {
+        let parts = self.parts
+        return _SQLPreparationSQLBuilderFragment(
+            parts: parts,
+            kind: .clause(isContextSafe: isContextSafe),
+            semanticSnapshot: _SQLPreparationSemanticSnapshot(parts: parts, references: references)
+        )
+    }
 }
 
 /// A typed OFFSET clause request: an independently renderable SQL fragment
 /// that may also participate in specialized local builder composition.
-public struct OffsetClause: SQLable {
+public struct OffsetClause: SQLable, _SQLPreparationSQLBuilderFragmentProviding {
     let countParts: [SQLPart]
+    let isContextSafe: Bool
+    let references: [_SQLPreparationSemanticReference]
 
-    init(countParts: [SQLPart]) {
-        self.countParts = countParts
+    init(capture: _SQLPreparationSemanticCapture) {
+        self.countParts = capture.parts
+        self.isContextSafe = _SQLPreparationStatementComposition.isSafeLimitOffsetValue(capture.parts)
+        if case .trusted(let snapshot) = capture {
+            self.references = snapshot.references
+        } else {
+            self.references = []
+        }
     }
 
     public var parts: [SQLPart] {
         guard !countParts.isEmpty else { return [] }
         return SQL.offset(SQLableParts(rawParts: countParts)).parts
+    }
+
+    var _sqlBuilderSemanticFragment: _SQLPreparationSQLBuilderFragment {
+        let parts = self.parts
+        return _SQLPreparationSQLBuilderFragment(
+            parts: parts,
+            kind: .clause(isContextSafe: isContextSafe),
+            semanticSnapshot: _SQLPreparationSemanticSnapshot(parts: parts, references: references)
+        )
     }
 }
 
@@ -116,11 +200,11 @@ public struct OffsetClause: SQLable {
 public func Where(
     @PredicateBuilder _ body: () -> PredicateBuilder.Components
 ) -> WhereClause {
-    WhereClause(predicateParts: body().parts)
+    WhereClause(predicateCapture: _SQLPreparationSemanticInstantiation.captureForSemanticEmbedding(body()))
 }
 
 public func Where(_ predicate: any SQLable) -> WhereClause {
-    WhereClause(predicateParts: predicate.parts)
+    WhereClause(predicateCapture: _SQLPreparationSemanticInstantiation.captureForSemanticEmbedding(predicate))
 }
 
 /// Creates a HAVING clause request using the established predicate grammar.
@@ -184,10 +268,10 @@ public func OrderBy(
 
 /// Creates a LIMIT request. Empty `parts` render as an empty fragment, omitting the clause.
 public func Limit(_ count: any SQLable) -> LimitClause {
-    LimitClause(countParts: count.parts)
+    LimitClause(capture: _SQLPreparationSemanticInstantiation.captureForSemanticEmbedding(count))
 }
 
 /// Creates an OFFSET request. Empty `parts` render as an empty fragment, omitting the clause.
 public func Offset(_ count: any SQLable) -> OffsetClause {
-    OffsetClause(countParts: count.parts)
+    OffsetClause(capture: _SQLPreparationSemanticInstantiation.captureForSemanticEmbedding(count))
 }

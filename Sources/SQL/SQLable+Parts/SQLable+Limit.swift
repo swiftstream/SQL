@@ -11,16 +11,60 @@ import Foundation
 
 extension SQLable {
     public func limit(_ value: SQLable) -> SQLable {
-        let parts: [SQLPart] = [SQLPartOperator.space, SQLPartOperator.limit, SQLPartOperator.space] + value.parts
-        return structurallyAppending(SQLableParts(parts: parts))
+        let baseParts = parts
+        let capture = _SQLPreparationSemanticInstantiation
+            .captureForSemanticEmbedding(value)
+        let appendedParts: [SQLPart] = [
+            SQLPartOperator.space,
+            SQLPartOperator.limit,
+            SQLPartOperator.space
+        ] + capture.parts
+        let references: [_SQLPreparationSemanticReference]
+        if case .trusted(let snapshot) = capture {
+            references = snapshot.references
+        } else {
+            references = []
+        }
+        let provenance = _SQLPreparationStatementComposition.clauseProvenance(
+            from: baseParts,
+            payloadIsContextSafe: _SQLPreparationStatementComposition
+                .isSafeLimitOffsetValue(capture.parts),
+            references: references
+        )
+        return _SQLStructuralComposition.semanticallyAppending(
+            appendedParts,
+            to: baseParts,
+            provenance: provenance
+        )
     }
 
     /// Appends DuckDB's exact percentage LIMIT form without changing the
     /// established row-count overload.
     public func limit(percent value: SQLable) -> SQLable {
-        var parts: [SQLPart] = [SQLPartOperator.space, SQLPartOperator.limit, SQLPartOperator.space]
-        parts.append(contentsOf: value.parts)
-        parts.append(SQLPartOperator.custom("%"))
-        return structurallyAppending(SQLableParts(parts: parts))
+        let baseParts = parts
+        let capture = _SQLPreparationSemanticInstantiation
+            .captureForSemanticEmbedding(value)
+        let appendedParts: [SQLPart] = [
+            SQLPartOperator.space,
+            SQLPartOperator.limit,
+            SQLPartOperator.space
+        ] + capture.parts + [SQLPartOperator.custom("%")]
+        let references: [_SQLPreparationSemanticReference]
+        if case .trusted(let snapshot) = capture {
+            references = snapshot.references
+        } else {
+            references = []
+        }
+        let provenance = _SQLPreparationStatementComposition.clauseProvenance(
+            from: baseParts,
+            payloadIsContextSafe: _SQLPreparationStatementComposition
+                .isSafeLimitOffsetValue(capture.parts),
+            references: references
+        )
+        return _SQLStructuralComposition.semanticallyAppending(
+            appendedParts,
+            to: baseParts,
+            provenance: provenance
+        )
     }
 }

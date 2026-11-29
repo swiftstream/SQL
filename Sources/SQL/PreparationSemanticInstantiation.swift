@@ -24,6 +24,10 @@ struct _SQLPreparationSemanticReference {
 enum _SQLPreparationSemanticPayload {
     case opaque([_SQLPreparationSemanticReference])
     case predicate(_SQLPreparationPredicateShape)
+    case statement(
+        _SQLPreparationStatementPayload,
+        references: [_SQLPreparationSemanticReference]
+    )
 }
 
 struct _SQLPreparationSemanticProvenance {
@@ -35,6 +39,8 @@ struct _SQLPreparationSemanticProvenance {
             references
         case .predicate(let shape):
             shape.trackedReferences
+        case .statement(_, let references):
+            references
         }
     }
 
@@ -45,12 +51,26 @@ struct _SQLPreparationSemanticProvenance {
         return shape
     }
 
+    var statementPayload: _SQLPreparationStatementPayload? {
+        guard case .statement(let statement, _) = payload else {
+            return nil
+        }
+        return statement
+    }
+
     init(references: [_SQLPreparationSemanticReference]) {
         payload = .opaque(references)
     }
 
     init(predicateShape: _SQLPreparationPredicateShape) {
         payload = .predicate(predicateShape)
+    }
+
+    init(
+        statementPayload: _SQLPreparationStatementPayload,
+        references: [_SQLPreparationSemanticReference]
+    ) {
+        payload = .statement(statementPayload, references: references)
     }
 
     func remapped(
@@ -72,6 +92,37 @@ struct _SQLPreparationSemanticProvenance {
                 return nil
             }
             return Self(predicateShape: shape)
+        case .statement(let statement, let sourceReferences):
+            let predicateShape: _SQLPreparationPredicateShape?
+            if let sourceShape = statement.predicateShape {
+                guard let remappedShape = remapPredicatePayload(
+                    sourceShape,
+                    using: remapping
+                ) else {
+                    return nil
+                }
+                predicateShape = remappedShape
+            } else {
+                predicateShape = nil
+            }
+
+            var references: [_SQLPreparationSemanticReference] = []
+            references.reserveCapacity(sourceReferences.count)
+            for reference in sourceReferences {
+                guard let occurrenceId = remapping[reference.occurrenceId] else {
+                    return nil
+                }
+                references.append(_SQLPreparationSemanticReference(occurrenceId: occurrenceId))
+            }
+            let remappedStatement = _SQLPreparationStatementPayload(
+                connectionContext: statement.connectionContext,
+                shape: statement.shape,
+                predicateShape: predicateShape
+            )
+            return Self(
+                statementPayload: remappedStatement,
+                references: references
+            )
         }
     }
 

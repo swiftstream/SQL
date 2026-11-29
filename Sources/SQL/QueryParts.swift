@@ -33,20 +33,19 @@ public class QueryParts {
     }
     
     public func buildQuery() -> SQLable {
-        var query: SQLable = SQL
+        appending(to: SQL)
+    }
+
+    public func appended(to query: SQLable) -> SQLable {
+        appending(to: query)
+    }
+
+    private func appending(to base: SQLable) -> SQLable {
+        var query = base
         joins.forEach {
-            query = _SQLStructuralComposition.appendStatementContents(
-                from: $0,
-                to: query
-            )
+            query = _SQLStructuralComposition.appendingStatementJoin($0, to: query)
         }
-        wheres.enumerated().forEach {
-            if $0.offset == 0 {
-                query = query.where($0.element)
-            } else {
-                query = query && $0.element
-            }
-        }
+        query = appendingWheres(to: query)
         if groupBy.count > 0 {
             query = query.groupBy(groupBy)
         }
@@ -68,10 +67,19 @@ public class QueryParts {
         }
         return query
     }
-    
-    public func appended(to query: SQLable) -> SQLable {
-        let q = buildQuery()
-        guard q.parts.count > 0 else { return query }
-        return _SQLStructuralComposition.appendStatementContents(from: q, to: query)
+
+    private func appendingWheres(to base: SQLable) -> SQLable {
+        var query = base
+        for (index, predicate) in wheres.enumerated() {
+            if index == 0 {
+                query = query.where(predicate)
+            } else {
+                query = _SQLStructuralComposition.appendingWhereConjunction(
+                    predicate,
+                    to: query
+                )
+            }
+        }
+        return query
     }
 }

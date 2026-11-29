@@ -31,8 +31,15 @@ struct PreparationSemanticTraceTests {
             #expect(observedUnsafe.prepared.splitted.query == observed.prepared.splitted.query)
             #expect(unsafeOccurrences(observedUnsafe) == unsafeOccurrences(observed))
 
-            #expect(observed.preparationTrace == .unavailable)
-            #expect(observedUnsafe.preparationTrace == .unavailable)
+            let expectedTrace = SQLPreparationTrace.complete(
+                SQLPreparationSemantics(
+                    preparedBindingCount: 2,
+                    connectionContext: .preserving,
+                    statement: .unavailable
+                )
+            )
+            #expect(observed.preparationTrace == expectedTrace)
+            #expect(observedUnsafe.preparationTrace == expectedTrace)
         }
     }
 

@@ -1,5 +1,25 @@
 import Foundation
 
+private struct SQLBuilderStoredFragment: SQLable, _SQLPreparationSQLBuilderFragmentProviding {
+    let _sqlBuilderSemanticFragment: _SQLPreparationSQLBuilderFragment
+
+    var parts: [SQLPart] { _sqlBuilderSemanticFragment.parts }
+}
+
+extension SQLContent: _SQLPreparationSQLBuilderFragmentProviding {
+    var _sqlBuilderSemanticFragment: _SQLPreparationSQLBuilderFragment {
+        let parts = self.parts
+        guard let snapshot = _SQLPreparationSemanticInstantiation.trustedTopLevelSnapshot(in: parts) else {
+            return _SQLPreparationSQLBuilderFragment(parts: parts, kind: .untrusted)
+        }
+        return _SQLPreparationSQLBuilderFragment(
+            parts: parts,
+            kind: .statement,
+            semanticSnapshot: snapshot
+        )
+    }
+}
+
 /// Fragment-first composition root.
 ///
 /// Each expression is snapshotted as an ordinary SQL fragment. The builder
@@ -11,14 +31,18 @@ public enum SQLBuilder {
     }
 
     public struct NeutralItem: FinalizableItem {
-        private let snapshot: [SQLPart]
+        private let fragment: _SQLPreparationSQLBuilderFragment
+
+        init(fragment: _SQLPreparationSQLBuilderFragment) {
+            self.fragment = fragment
+        }
 
         init(snapshotting parts: [SQLPart]) {
-            self.snapshot = parts
+            self.fragment = _SQLPreparationSQLBuilderFragment(parts: parts, kind: .untrusted)
         }
 
         public func finalize() -> SQLable {
-            SQLableParts(rawParts: snapshot)
+            SQLBuilderStoredFragment(_sqlBuilderSemanticFragment: fragment)
         }
     }
 
@@ -51,7 +75,7 @@ public enum SQLBuilder {
     public typealias Root = SQLContent
 
     public static func buildExpression(_ expression: any SQLable) -> NeutralItem {
-        NeutralItem(snapshotting: expression.parts)
+        NeutralItem(fragment: captureExpression(expression))
     }
 
     public static func buildBlock() -> ClosedRoot {
@@ -178,26 +202,45 @@ public enum SQLBuilder {
     }
 
     static func lowerRoot(_ fragments: [SQLable]) -> SQLContent {
-        guard !fragments.isEmpty else { return SQL }
-
-        if fragments.count == 1 {
-            let only = fragments[0]
-            if let frame = only.parts.first as? SQLStructuralFramePart,
-               frame.region == .statement || frame.region == .setResult {
-                return SQL(only)
-            }
-            return SQL(SQLableParts(rawParts: [
-                _SQLStructuralComposition.statementFrame(for: only)
-            ]))
-        }
-
-        var result: SQLable = SQL
+        var captured: [_SQLPreparationSQLBuilderFragment] = []
+        captured.reserveCapacity(fragments.count)
         for fragment in fragments {
-            result = _SQLStructuralComposition.appendStatementContents(
-                from: fragment,
-                to: result
-            )
+            if let provider = fragment as? any _SQLPreparationSQLBuilderFragmentProviding {
+                captured.append(provider._sqlBuilderSemanticFragment)
+            } else {
+                captured.append(_SQLPreparationSQLBuilderFragment(
+                    parts: fragment.parts,
+                    kind: .untrusted
+                ))
+            }
         }
-        return SQL(result)
+        let reduced = _SQLPreparationSQLBuilderSemanticReducer.reduce(captured)
+        return SQL(SQLableParts(rawParts: reduced.parts))
+    }
+
+    private static func captureExpression(_ expression: any SQLable) -> _SQLPreparationSQLBuilderFragment {
+        if let provider = expression as? any _SQLPreparationSQLBuilderFragmentProviding {
+            return provider._sqlBuilderSemanticFragment.embedding()
+        }
+
+        if let carrier = expression as? any _SQLPreparationSemanticCarrier {
+            let source = carrier._preparationSemanticSnapshot
+            switch _SQLPreparationSemanticInstantiation.instantiateForSemanticEmbedding(source) {
+            case .complete(let snapshot):
+                let kind: _SQLPreparationSQLBuilderFragmentKind = snapshot.provenance.statementPayload == nil
+                    ? .untrusted
+                    : .statement
+                return _SQLPreparationSQLBuilderFragment(
+                    parts: snapshot.parts,
+                    kind: kind,
+                    semanticSnapshot: snapshot
+                )
+            case .unavailable:
+                return _SQLPreparationSQLBuilderFragment(parts: source.parts, kind: .untrusted)
+            }
+        }
+
+        let parts = expression.parts
+        return _SQLPreparationSQLBuilderFragment(parts: parts, kind: .untrusted)
     }
 }

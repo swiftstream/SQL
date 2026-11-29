@@ -34,7 +34,7 @@ extension SQLable {
     /// - Returns: `SQLable`
     public func join(_ mode: JoinMode = .none, _ expression: SQLable, on predicates: SQLable? = nil) -> SQLable {
         let join = SQLJoinBuilder(mode, expression, on: predicates)
-        return structurallyAppending(SQLableParts(parts: [SQLPartOperator.space] + join.parts))
+        return _SQLStructuralComposition.appendingStatementJoin(join, to: self)
     }
 
     /// Join with an explicit SQL MATCH_CONDITION role followed by an
@@ -52,7 +52,7 @@ extension SQLable {
             matchCondition: matchCondition,
             on: predicates
         )
-        return structurallyAppending(SQLableParts(parts: [SQLPartOperator.space] + join.parts))
+        return _SQLStructuralComposition.appendingStatementJoin(join, to: self)
     }
 
     /// Join with an explicit SQL MATCH_CONDITION role followed by structural
@@ -162,7 +162,7 @@ extension SQLable {
         precondition(!columns.isEmpty, "JOIN USING requires at least one column")
 
         let join = SQLJoinBuilder(mode, expression, using: columns)
-        return structurallyAppending(SQLableParts(parts: [SQLPartOperator.space] + join.parts))
+        return _SQLStructuralComposition.appendingStatementJoin(join, to: self)
     }
 
     private func makeMatchConditionUsingJoin(
@@ -179,7 +179,7 @@ extension SQLable {
             matchCondition: matchCondition,
             using: columns
         )
-        return structurallyAppending(SQLableParts(parts: [SQLPartOperator.space] + join.parts))
+        return _SQLStructuralComposition.appendingStatementJoin(join, to: self)
     }
 
 }

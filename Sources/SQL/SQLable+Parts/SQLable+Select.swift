@@ -11,10 +11,21 @@ import Foundation
 
 extension SQLable {
     public var select: SQLable {
-        structurallyAppending(SQLableParts(parts: [
+        let baseParts = parts
+        let selectParts: [SQLPart] = [
             SQLPartOperator.space,
             SQLPartOperator.select
-        ]))
+        ]
+        let provenance = _SQLPreparationStatementComposition.selectProvenance(
+            from: baseParts,
+            projection: .unavailable,
+            references: []
+        )
+        return _SQLStructuralComposition.semanticallyAppending(
+            selectParts,
+            to: baseParts,
+            provenance: provenance
+        )
     }
     
     public func select(_ fields: SQLable...) -> SQLable {
@@ -22,18 +33,41 @@ extension SQLable {
     }
     
     public func select(_ fields: [SQLable]) -> SQLable {
+        let baseParts = parts
         var parts: [SQLPart] = [
             SQLPartOperator.space,
             SQLPartOperator.select,
             SQLPartOperator.space
         ]
-        for (i, v) in fields.enumerated() {
+        var capturedFields: [[SQLPart]] = []
+        capturedFields.reserveCapacity(fields.count)
+        var references: [_SQLPreparationSemanticReference] = []
+
+        for field in fields {
+            let capture = _SQLPreparationSemanticInstantiation.captureForSemanticEmbedding(field)
+            capturedFields.append(capture.parts)
+            if case .trusted(let snapshot) = capture {
+                references.append(contentsOf: snapshot.references)
+            }
+        }
+
+        for (i, fieldParts) in capturedFields.enumerated() {
             if i > 0 {
                 parts.append(o: .comma)
                 parts.append(o: .space)
             }
-            parts.append(contentsOf: v.parts)
+            parts.append(contentsOf: fieldParts)
         }
-        return structurallyAppending(SQLableParts(parts: parts))
+
+        let provenance = _SQLPreparationStatementComposition.selectProvenance(
+            from: baseParts,
+            projection: _SQLPreparationStatementComposition.projectionShape(for: capturedFields),
+            references: references
+        )
+        return _SQLStructuralComposition.semanticallyAppending(
+            parts,
+            to: baseParts,
+            provenance: provenance
+        )
     }
 }

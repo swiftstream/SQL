@@ -21,10 +21,22 @@ public enum FromBuilder {
 
         public let kind: Kind
         let parts: [SQLPart]
+        let joinFragmentMetadata: _SQLPreparationJoinFragmentMetadata?
+        let sourceFragment: _SQLPreparationSQLBuilderSourceFragment?
+        let references: [_SQLPreparationSemanticReference]
 
-        init(kind: Kind, parts: [SQLPart]) {
+        init(
+            kind: Kind,
+            parts: [SQLPart],
+            joinFragmentMetadata: _SQLPreparationJoinFragmentMetadata? = nil,
+            sourceFragment: _SQLPreparationSQLBuilderSourceFragment? = nil,
+            references: [_SQLPreparationSemanticReference] = []
+        ) {
             self.kind = kind
             self.parts = parts
+            self.joinFragmentMetadata = joinFragmentMetadata
+            self.sourceFragment = sourceFragment
+            self.references = references
         }
     }
 
@@ -71,9 +83,17 @@ public enum FromBuilder {
     /// One snapshotted source with a statically typed local continuation state.
     public struct Source<State: SourceState>: CurrentState {
         let snapshot: [SQLPart]
+        let sourceFragment: _SQLPreparationSQLBuilderSourceFragment?
+        let references: [_SQLPreparationSemanticReference]
 
-        init(snapshot: [SQLPart]) {
+        init(
+            snapshot: [SQLPart],
+            sourceFragment: _SQLPreparationSQLBuilderSourceFragment? = nil,
+            references: [_SQLPreparationSemanticReference] = []
+        ) {
             self.snapshot = snapshot
+            self.sourceFragment = sourceFragment
+            self.references = references
         }
 
         public func finalize() -> SQLable {
@@ -81,7 +101,12 @@ public enum FromBuilder {
         }
 
         public func asFromItem() -> FromItem {
-            FromItem(kind: .source, parts: snapshot)
+            FromItem(
+                kind: .source,
+                parts: snapshot,
+                sourceFragment: sourceFragment,
+                references: references
+            )
         }
     }
 
@@ -175,11 +200,23 @@ public enum FromBuilder {
     }
 
     /// Completed FROM clause lowered into one ordinary statement frame.
-    public struct Result: SQLable, SQLBuilder.FinalizableItem {
+    public struct Result: SQLable, SQLBuilder.FinalizableItem,
+        _SQLPreparationSQLBuilderFragmentProviding {
         private let children: [SQLPart]
+        let joinFragmentMetadata: _SQLPreparationJoinFragmentMetadata?
+        let sourceFragments: [_SQLPreparationSQLBuilderSourceFragment]
+        let references: [_SQLPreparationSemanticReference]
 
-        init(children: [SQLPart]) {
+        init(
+            children: [SQLPart],
+            joinFragmentMetadata: _SQLPreparationJoinFragmentMetadata?,
+            sourceFragments: [_SQLPreparationSQLBuilderSourceFragment],
+            references: [_SQLPreparationSemanticReference]
+        ) {
             self.children = children
+            self.joinFragmentMetadata = joinFragmentMetadata
+            self.sourceFragments = sourceFragments
+            self.references = references
         }
 
         public var parts: [SQLPart] {
@@ -187,18 +224,56 @@ public enum FromBuilder {
         }
 
         public func finalize() -> SQLable { self }
+
+        var _sqlBuilderSemanticFragment: _SQLPreparationSQLBuilderFragment {
+            let parts = self.parts
+            let snapshot = _SQLPreparationSemanticSnapshot(
+                parts: parts,
+                references: references
+            )
+            return _SQLPreparationSQLBuilderFragment(
+                parts: parts,
+                kind: .from(
+                    sources: sourceFragments,
+                    joinSafety: joinFragmentMetadata?.safety
+                ),
+                semanticSnapshot: snapshot
+            )
+        }
     }
 
     // MARK: - Expressions
 
     public static func buildExpression(_ expression: any SQLable) -> Source<SourceOpen> {
-        Source(snapshot: _SQLStructuralComposition.nestedEmbeddingParts(from: expression.parts))
+        let capture = _SQLPreparationSemanticInstantiation.captureForSemanticEmbedding(expression)
+        let relation: SQLPreparationRelationReference?
+        let isContextSafe: Bool
+        if expression is DB.Table || expression is DB.Schema.Table {
+            relation = _SQLPreparationStructure.directRelation(in: capture.parts)
+            isContextSafe = relation != nil
+        } else {
+            relation = nil
+            isContextSafe = false
+        }
+        let references: [_SQLPreparationSemanticReference]
+        if case .trusted(let snapshot) = capture {
+            references = snapshot.references
+        } else {
+            references = []
+        }
+        return Source(
+            snapshot: _SQLStructuralComposition.nestedEmbeddingParts(from: capture.parts),
+            sourceFragment: _SQLPreparationSQLBuilderSourceFragment(
+                relation: relation,
+                isContextSafe: isContextSafe
+            ),
+            references: references
+        )
     }
 
     public static func buildExpression(_ expression: SelectBuilder.Result) -> NestedSelectOpen {
-        let parts = expression.parts
-        let children = (parts.first as? SQLStructuralFramePart)?.children ?? parts
-        return NestedSelectOpen(statementParts: children)
+        let fragment = expression._sqlBuilderSemanticFragment.embedding()
+        return NestedSelectOpen(statementParts: fragment.parts)
     }
 
     public static func buildExpression(_ expression: Result) -> Result { expression }
@@ -239,7 +314,7 @@ public enum FromBuilder {
 
     /// A completed FROM fragment may itself be used as a source item.
     public static func buildPartialBlock(first expression: Result) -> Partial<Source<SourceOpen>> {
-        Partial(completed: [], current: Source(snapshot: derivedSourceParts(expression)))
+        Partial(completed: [], current: derivedSource(expression))
     }
 
     public static func buildPartialBlock<Current: CurrentState>(
@@ -285,7 +360,7 @@ public enum FromBuilder {
     ) -> Partial<Source<SourceOpen>> {
         Partial(
             completed: accumulated.completed + [accumulated.current.asFromItem()],
-            current: Source(snapshot: derivedSourceParts(next))
+            current: derivedSource(next)
         )
     }
 
@@ -295,10 +370,9 @@ public enum FromBuilder {
     ) -> Partial<NestedStatementOpen> {
         Partial(
             completed: accumulated.completed,
-            current: NestedStatementOpen(statementParts: _nestedStatementParts(
+            current: NestedStatementOpen(statementParts: appendNestedFragment(
                 accumulated.current.statementParts,
-                appending: next.predicateParts,
-                with: { $0.where($1) }
+                next._sqlBuilderSemanticFragment.embedding()
             ))
         )
     }
@@ -309,10 +383,9 @@ public enum FromBuilder {
     ) -> Partial<NestedStatementOpen> {
         Partial(
             completed: accumulated.completed,
-            current: NestedStatementOpen(statementParts: _nestedStatementParts(
+            current: NestedStatementOpen(statementParts: appendNestedFragment(
                 accumulated.current.statementParts,
-                appending: next.predicateParts,
-                with: { $0.having($1) }
+                _SQLPreparationSQLBuilderFragment(parts: next.parts, kind: .untrusted)
             ))
         )
     }
@@ -323,10 +396,9 @@ public enum FromBuilder {
     ) -> Partial<NestedStatementOpen> {
         Partial(
             completed: accumulated.completed,
-            current: NestedStatementOpen(statementParts: _nestedStatementParts(
+            current: NestedStatementOpen(statementParts: appendNestedFragment(
                 accumulated.current.statementParts,
-                appending: next.predicateParts,
-                with: { $0.qualify($1) }
+                _SQLPreparationSQLBuilderFragment(parts: next.parts, kind: .untrusted)
             ))
         )
     }
@@ -337,9 +409,9 @@ public enum FromBuilder {
     ) -> Partial<NestedStatementOpen> {
         Partial(
             completed: accumulated.completed,
-            current: NestedStatementOpen(statementParts: _nestedStatementParts(
+            current: NestedStatementOpen(statementParts: appendNestedFragment(
                 accumulated.current.statementParts,
-                applying: { _fromAddingGroupBy(next, to: $0) }
+                _SQLPreparationSQLBuilderFragment(parts: next.parts, kind: .untrusted)
             ))
         )
     }
@@ -350,9 +422,9 @@ public enum FromBuilder {
     ) -> Partial<NestedStatementOpen> {
         Partial(
             completed: accumulated.completed,
-            current: NestedStatementOpen(statementParts: _nestedStatementParts(
+            current: NestedStatementOpen(statementParts: appendNestedFragment(
                 accumulated.current.statementParts,
-                applying: { _fromAddingOrderBy(next, to: $0) }
+                next._sqlBuilderSemanticFragment.embedding()
             ))
         )
     }
@@ -363,9 +435,9 @@ public enum FromBuilder {
     ) -> Partial<NestedStatementOpen> {
         Partial(
             completed: accumulated.completed,
-            current: NestedStatementOpen(statementParts: _nestedStatementParts(
+            current: NestedStatementOpen(statementParts: appendNestedFragment(
                 accumulated.current.statementParts,
-                applying: { _fromAddingLimit(next, to: $0) }
+                next._sqlBuilderSemanticFragment.embedding()
             ))
         )
     }
@@ -376,9 +448,9 @@ public enum FromBuilder {
     ) -> Partial<NestedStatementOpen> {
         Partial(
             completed: accumulated.completed,
-            current: NestedStatementOpen(statementParts: _nestedStatementParts(
+            current: NestedStatementOpen(statementParts: appendNestedFragment(
                 accumulated.current.statementParts,
-                applying: { _fromAddingOffset(next, to: $0) }
+                next._sqlBuilderSemanticFragment.embedding()
             ))
         )
     }
@@ -396,7 +468,11 @@ public enum FromBuilder {
     ) -> Partial<Source<SourceOrdinality>> {
         var parts = accumulated.current.snapshot
         parts.append(o: .space, .custom("WITH"), .space, .custom("ORDINALITY"))
-        return Partial(completed: accumulated.completed, current: Source(snapshot: parts))
+        return Partial(completed: accumulated.completed, current: Source(
+            snapshot: parts,
+            sourceFragment: accumulated.current.sourceFragment,
+            references: accumulated.current.references
+        ))
     }
 
     public static func buildPartialBlock(
@@ -405,7 +481,11 @@ public enum FromBuilder {
     ) -> Partial<Source<SourceOrdinalityAliased>> {
         var parts = accumulated.current.snapshot
         parts.append(o: .space, .custom("WITH"), .space, .custom("ORDINALITY"))
-        return Partial(completed: accumulated.completed, current: Source(snapshot: parts))
+        return Partial(completed: accumulated.completed, current: Source(
+            snapshot: parts,
+            sourceFragment: accumulated.current.sourceFragment,
+            references: accumulated.current.references
+        ))
     }
 
     public static func buildPartialBlock<Current: ColumnListSourceState>(
@@ -421,7 +501,11 @@ public enum FromBuilder {
             }
             parts.append(o: .closeBracket)
         }
-        return Partial(completed: accumulated.completed, current: Source(snapshot: parts))
+        return Partial(completed: accumulated.completed, current: Source(
+            snapshot: parts,
+            sourceFragment: accumulated.current.sourceFragment,
+            references: accumulated.current.references
+        ))
     }
 
     // MARK: - Control-flow boundaries
@@ -515,7 +599,7 @@ public enum FromBuilder {
         accumulated: Closed,
         next: Result
     ) -> Partial<Source<SourceOpen>> {
-        Partial(completed: accumulated.items, current: Source(snapshot: derivedSourceParts(next)))
+        Partial(completed: accumulated.items, current: derivedSource(next))
     }
 
     // MARK: - Final result
@@ -543,13 +627,7 @@ public enum FromBuilder {
     }
 
     static func conciseResult(from sources: [any SQLable]) -> Result {
-        let items = sources.map { source in
-            let sourceParts = source.parts
-            return FromItem(
-                kind: .source,
-                parts: _SQLStructuralComposition.nestedEmbeddingParts(from: sourceParts)
-            )
-        }
+        let items = sources.map { buildExpression($0).asFromItem() }
         return makeResult(items)
     }
 
@@ -557,8 +635,21 @@ public enum FromBuilder {
         var children: [SQLPart] = []
         children.append(o: .custom("FROM"), .space)
         var hasItem = false
+        var joinFragmentMetadata: _SQLPreparationJoinFragmentMetadata?
+        var sourceFragments: [_SQLPreparationSQLBuilderSourceFragment] = []
+        var references: [_SQLPreparationSemanticReference] = []
         for item in items {
             guard !item.parts.isEmpty else { continue }
+            if case .source = item.kind {
+                sourceFragments.append(item.sourceFragment ?? _SQLPreparationSQLBuilderSourceFragment(
+                    relation: nil,
+                    isContextSafe: false
+                ))
+            }
+            references.append(contentsOf: item.joinFragmentMetadata?.references ?? item.references)
+            if let itemMetadata = item.joinFragmentMetadata {
+                joinFragmentMetadata = joinFragmentMetadata.map { $0.combining(itemMetadata) } ?? itemMetadata
+            }
             if hasItem {
                 switch item.kind {
                 case .source:
@@ -570,63 +661,41 @@ public enum FromBuilder {
             children.append(contentsOf: item.parts)
             hasItem = true
         }
-        return Result(children: children)
+        return Result(
+            children: children,
+            joinFragmentMetadata: joinFragmentMetadata,
+            sourceFragments: sourceFragments,
+            references: references
+        )
     }
 
-    private static func derivedSourceParts(_ result: Result) -> [SQLPart] {
-        guard let frame = result.parts.first as? SQLStructuralFramePart else { return result.parts }
-        return [SQLPartOperator.openBracket, frame, SQLPartOperator.closeBracket]
+    private static func derivedSource(_ result: Result) -> Source<SourceOpen> {
+        let fragment = result._sqlBuilderSemanticFragment.embedding()
+        return Source(
+            snapshot: _SQLStructuralComposition.nestedEmbeddingParts(from: fragment.parts),
+            references: fragment.semanticSnapshot?.references ?? []
+        )
     }
 
     private static func appendStatementBody(_ statementParts: [SQLPart], _ result: Result) -> [SQLPart] {
-        let children = (result.parts.first as? SQLStructuralFramePart)?.children ?? result.parts
-        var parts = statementParts
-        parts.appendSpaceIfNeeded()
-        parts.append(contentsOf: children)
-        return parts
+        appendNestedFragment(
+            statementParts,
+            result._sqlBuilderSemanticFragment.embedding()
+        )
     }
 
-    fileprivate static func finalizeNestedClause(
+    private static func appendNestedFragment(
         _ statementParts: [SQLPart],
-        appending predicateParts: [SQLPart],
-        with appendClause: (SQLable, SQLable) -> SQLable
+        _ fragment: _SQLPreparationSQLBuilderFragment
     ) -> [SQLPart] {
-        guard !predicateParts.isEmpty else { return statementParts }
-        let statement = SQLableParts(parts: [SQLStructuralFramePart(region: .statement, children: statementParts)])
-        let appended = appendClause(statement, SQLableParts(rawParts: predicateParts))
-        return (appended.parts.first as? SQLStructuralFramePart)?.children ?? appended.parts
-    }
-
-    fileprivate static func finalizeNestedClause(
-        _ statementParts: [SQLPart],
-        applying appendClause: (SQLable) -> SQLable
-    ) -> [SQLPart] {
-        let statement = SQLableParts(parts: [SQLStructuralFramePart(region: .statement, children: statementParts)])
-        let appended = appendClause(statement)
-        return (appended.parts.first as? SQLStructuralFramePart)?.children ?? appended.parts
-    }
-
-    private static func _fromAddingGroupBy(_ request: GroupByClause, to statement: SQLable) -> SQLable {
-        let expressions = request.expressionParts
-            .filter { !$0.isEmpty }
-            .map { SQLableParts(rawParts: $0) as SQLable }
-        guard !expressions.isEmpty else { return statement }
-        return statement.groupBy(expressions)
-    }
-
-    private static func _fromAddingOrderBy(_ request: OrderByClause, to statement: SQLable) -> SQLable {
-        guard !request.items.isEmpty else { return statement }
-        return statement.orderBy(request.items)
-    }
-
-    private static func _fromAddingLimit(_ request: LimitClause, to statement: SQLable) -> SQLable {
-        guard !request.countParts.isEmpty else { return statement }
-        return statement.limit(SQLableParts(rawParts: request.countParts))
-    }
-
-    private static func _fromAddingOffset(_ request: OffsetClause, to statement: SQLable) -> SQLable {
-        guard !request.countParts.isEmpty else { return statement }
-        return statement.offset(SQLableParts(rawParts: request.countParts))
+        guard !fragment.parts.isEmpty else { return statementParts }
+        let baseSnapshot = _SQLPreparationSemanticInstantiation.trustedTopLevelSnapshot(in: statementParts)
+        let base = _SQLPreparationSQLBuilderFragment(
+            parts: statementParts,
+            kind: baseSnapshot == nil ? .untrusted : .statement,
+            semanticSnapshot: baseSnapshot
+        )
+        return _SQLPreparationSQLBuilderSemanticReducer.reduce([base, fragment]).parts
     }
 
     private static func derivedParts(_ statementParts: [SQLPart], alias: String?) -> [SQLPart] {
@@ -640,10 +709,64 @@ public enum FromBuilder {
         return parts
     }
 }
-
 public extension FromBuilder.CurrentState {
     func asFromItem() -> FromBuilder.FromItem {
-        FromBuilder.FromItem(kind: .source, parts: finalize().parts)
+        let joinMetadata = (self as? any _SQLPreparationJoinFragmentProviding)?._joinFragmentMetadata
+        let isJoinState = self is any JoinBuilder.JoinState
+        let effectiveJoinMetadata = joinMetadata ?? (isJoinState
+            ? _SQLPreparationJoinFragmentMetadata(safety: .unsafe, references: [])
+            : nil)
+        return FromBuilder.FromItem(
+            kind: isJoinState || effectiveJoinMetadata != nil ? .joinContinuation : .source,
+            parts: finalize().parts,
+            joinFragmentMetadata: effectiveJoinMetadata,
+            sourceFragment: nestedSourceFragment(from: self),
+            references: effectiveJoinMetadata?.references ?? nestedSourceReferences(from: self)
+        )
+    }
+
+    private func nestedSourceFragment(
+        from item: any FromBuilder.CurrentState
+    ) -> _SQLPreparationSQLBuilderSourceFragment? {
+        let statementParts: [SQLPart]?
+        if let nested = item as? any FromBuilder.NestedStatementCurrent {
+            statementParts = nested.statementParts
+        } else if let nested = item as? FromBuilder.NestedAliased {
+            statementParts = nested.statementParts
+        } else {
+            statementParts = nil
+        }
+        guard let statementParts,
+              let snapshot = _SQLPreparationSemanticInstantiation.trustedTopLevelSnapshot(in: statementParts),
+              let payload = snapshot.provenance.statementPayload else {
+            return nil
+        }
+        let isContextSafe: Bool
+        if case .preserving = payload.connectionContext {
+            isContextSafe = true
+        } else {
+            isContextSafe = false
+        }
+        return _SQLPreparationSQLBuilderSourceFragment(
+            relation: nil,
+            isContextSafe: isContextSafe
+        )
+    }
+
+    private func nestedSourceReferences(
+        from item: any FromBuilder.CurrentState
+    ) -> [_SQLPreparationSemanticReference] {
+        let statementParts: [SQLPart]?
+        if let nested = item as? any FromBuilder.NestedStatementCurrent {
+            statementParts = nested.statementParts
+        } else if let nested = item as? FromBuilder.NestedAliased {
+            statementParts = nested.statementParts
+        } else {
+            statementParts = nil
+        }
+        return statementParts.flatMap {
+            _SQLPreparationSemanticInstantiation.trustedTopLevelSnapshot(in: $0)?.references
+        } ?? []
     }
 }
 
@@ -654,21 +777,10 @@ extension FromBuilder.Source: FromBuilder.AliasableCurrent where State: FromBuil
         var parts = snapshot
         parts.append(o: .space, .custom("AS"), .space)
         parts.append(SQLPartAlias(name))
-        return FromBuilder.Source<State.Aliased>(snapshot: parts)
+        return FromBuilder.Source<State.Aliased>(
+            snapshot: parts,
+            sourceFragment: sourceFragment,
+            references: references
+        )
     }
-}
-
-private func _nestedStatementParts(
-    _ statementParts: [SQLPart],
-    appending predicateParts: [SQLPart],
-    with appendClause: (SQLable, SQLable) -> SQLable
-) -> [SQLPart] {
-    FromBuilder.finalizeNestedClause(statementParts, appending: predicateParts, with: appendClause)
-}
-
-private func _nestedStatementParts(
-    _ statementParts: [SQLPart],
-    applying appendClause: (SQLable) -> SQLable
-) -> [SQLPart] {
-    FromBuilder.finalizeNestedClause(statementParts, applying: appendClause)
 }

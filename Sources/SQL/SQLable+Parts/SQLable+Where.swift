@@ -14,7 +14,18 @@ extension SQLable {
         structurallyAppending(SQLableParts(parts: [SQLPartOperator.space, .where]))
     }
     public func `where`(_ predicates: SQLable) -> SQLable {
-        let parts = [SQLPartOperator.space, .where, .space] + predicates.parts
-        return structurallyAppending(SQLableParts(parts: parts))
+        let baseParts = self.parts
+        let predicateCapture = _SQLPreparationSemanticInstantiation
+            .captureForSemanticEmbedding(predicates)
+        let parts = [SQLPartOperator.space, .where, .space] + predicateCapture.parts
+        let provenance = _SQLPreparationStatementComposition.whereProvenance(
+            from: baseParts,
+            predicateCapture: predicateCapture
+        )
+        return _SQLStructuralComposition.semanticallyAppending(
+            parts,
+            to: baseParts,
+            provenance: provenance
+        )
     }
 }

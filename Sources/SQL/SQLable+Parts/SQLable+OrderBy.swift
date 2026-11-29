@@ -102,13 +102,17 @@ public struct OrderByItem: SQLable {
     // MARK: - SQLable
     
     public var parts: [SQLPart] {
+        parts(forElementParts: elements.map(\.parts))
+    }
+
+    private func parts(forElementParts elementParts: [[SQLPart]]) -> [SQLPart] {
         var parts: [SQLPart] = []
-        for (i, v) in elements.enumerated() {
+        for (i, elementParts) in elementParts.enumerated() {
             if i > 0 {
                 parts.append(o: .comma)
                 parts.append(o: .space)
             }
-            parts.append(contentsOf: v.parts)
+            parts.append(contentsOf: elementParts)
         }
         parts.append(o: .space)
         parts.append(o: direction.operator)
@@ -119,6 +123,35 @@ public struct OrderByItem: SQLable {
             parts.append(o: nulls.operator)
         }
         return parts
+    }
+
+    func preparationSemanticCapture() -> (
+        parts: [SQLPart],
+        isContextSafe: Bool,
+        references: [_SQLPreparationSemanticReference]
+    ) {
+        var elementParts: [[SQLPart]] = []
+        elementParts.reserveCapacity(elements.count)
+        var references: [_SQLPreparationSemanticReference] = []
+        var isContextSafe = !elements.isEmpty
+
+        for element in elements {
+            let capture = _SQLPreparationSemanticInstantiation
+                .captureForSemanticEmbedding(element)
+            elementParts.append(capture.parts)
+            if _SQLPreparationStructure.directColumn(in: capture.parts) == nil {
+                isContextSafe = false
+            }
+            if case .trusted(let snapshot) = capture {
+                references.append(contentsOf: snapshot.references)
+            }
+        }
+
+        return (
+            parts: parts(forElementParts: elementParts),
+            isContextSafe: isContextSafe,
+            references: references
+        )
     }
 }
 
@@ -159,21 +192,48 @@ extension SQLable {
     ///
     
     public func orderBy(_ field: SQLHybridOperator) -> SQLable {
+        let baseParts = parts
+        let itemParts = field.parts
         let clause = SQLOrderByPart(
-            owner: structuralOwner(for: .orderBy),
-            items: [field.parts]
+            owner: _SQLStructuralComposition.currentOwner(in: baseParts, for: .orderBy),
+            items: [itemParts]
         )
-        let fragment = SQLableParts(parts: [SQLPartOperator.space, clause])
-        return structurallyAppending(fragment)
+        let provenance = _SQLPreparationStatementComposition.clauseProvenance(
+            from: baseParts,
+            payloadIsContextSafe: false,
+            references: []
+        )
+        return _SQLStructuralComposition.semanticallyAppending(
+            [SQLPartOperator.space, clause],
+            to: baseParts,
+            provenance: provenance
+        )
     }
 
     public func orderBy(_ field: SQLable) -> SQLable {
+        let baseParts = parts
+        let capture = _SQLPreparationSemanticInstantiation
+            .captureForSemanticEmbedding(field)
         let clause = SQLOrderByPart(
-            owner: structuralOwner(for: .orderBy),
-            items: [field.parts]
+            owner: _SQLStructuralComposition.currentOwner(in: baseParts, for: .orderBy),
+            items: [capture.parts]
         )
-        let fragment = SQLableParts(parts: [SQLPartOperator.space, clause])
-        return structurallyAppending(fragment)
+        let references: [_SQLPreparationSemanticReference]
+        if case .trusted(let snapshot) = capture {
+            references = snapshot.references
+        } else {
+            references = []
+        }
+        let provenance = _SQLPreparationStatementComposition.clauseProvenance(
+            from: baseParts,
+            payloadIsContextSafe: _SQLPreparationStructure.directColumn(in: capture.parts) != nil,
+            references: references
+        )
+        return _SQLStructuralComposition.semanticallyAppending(
+            [SQLPartOperator.space, clause],
+            to: baseParts,
+            provenance: provenance
+        )
     }
     
     public func orderBy(_ fields: OrderByItem...) -> SQLable {
@@ -181,12 +241,23 @@ extension SQLable {
     }
     
     public func orderBy(_ fields: [OrderByItem]) -> SQLable {
+        let baseParts = parts
+        let capturedItems = fields.map { $0.preparationSemanticCapture() }
         let clause = SQLOrderByPart(
-            owner: structuralOwner(for: .orderBy),
-            items: fields.map(\.parts)
+            owner: _SQLStructuralComposition.currentOwner(in: baseParts, for: .orderBy),
+            items: capturedItems.map { $0.parts }
         )
-        let fragment = SQLableParts(parts: [SQLPartOperator.space, clause])
-        return structurallyAppending(fragment)
+        let provenance = _SQLPreparationStatementComposition.clauseProvenance(
+            from: baseParts,
+            payloadIsContextSafe: !capturedItems.isEmpty
+                && capturedItems.allSatisfy { $0.isContextSafe },
+            references: capturedItems.flatMap { $0.references }
+        )
+        return _SQLStructuralComposition.semanticallyAppending(
+            [SQLPartOperator.space, clause],
+            to: baseParts,
+            provenance: provenance
+        )
     }
 
 }

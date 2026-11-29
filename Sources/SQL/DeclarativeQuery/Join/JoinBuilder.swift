@@ -8,17 +8,48 @@ public enum JoinBuilder {
         public typealias Aliased = JoinSourceAliased
 
         let joinParts: [SQLPart]
+        private let canBeContextSafe: Bool
+        private let allowsNoCondition: Bool
+        let hasCanonicalMode: Bool
+        let sourceIsContextSafe: Bool
+        let _joinFragmentMetadata: _SQLPreparationJoinFragmentMetadata
 
-        init(modeParts: [SQLPartOperator], sourceParts: [SQLPart]) {
+        init(
+            mode: JoinMode,
+            sourceParts: [SQLPart],
+            sourceIsContextSafe: Bool,
+            sourceReferences: [_SQLPreparationSemanticReference]
+        ) {
             var parts: [SQLPart] = []
-            parts.append(contentsOf: modeParts)
+            parts.append(contentsOf: mode.parts)
             parts.append(o: .space)
             parts.append(contentsOf: sourceParts)
             self.joinParts = parts
+            self.hasCanonicalMode = mode.hasCanonicalProvenance
+            self.sourceIsContextSafe = sourceIsContextSafe
+            self.canBeContextSafe = mode.hasCanonicalProvenance && sourceIsContextSafe
+            self.allowsNoCondition = mode.allowsNoCondition
+            self._joinFragmentMetadata = _SQLPreparationJoinFragmentMetadata(
+                safety: mode.hasCanonicalProvenance && sourceIsContextSafe && mode.allowsNoCondition
+                    ? .safe : .unsafe,
+                references: sourceReferences
+            )
         }
 
-        init(joinParts: [SQLPart]) {
+        init(
+            joinParts: [SQLPart],
+            canBeContextSafe: Bool,
+            allowsNoCondition: Bool,
+            hasCanonicalMode: Bool,
+            sourceIsContextSafe: Bool,
+            metadata: _SQLPreparationJoinFragmentMetadata
+        ) {
             self.joinParts = joinParts
+            self.canBeContextSafe = canBeContextSafe
+            self.allowsNoCondition = allowsNoCondition
+            self.hasCanonicalMode = hasCanonicalMode
+            self.sourceIsContextSafe = sourceIsContextSafe
+            self._joinFragmentMetadata = metadata
         }
 
         public var parts: [SQLPart] { joinParts }
@@ -28,16 +59,29 @@ public enum JoinBuilder {
             var parts = joinParts
             parts.append(o: .space, .custom("AS"), .space)
             parts.append(SQLPartAlias(name))
-            return JoinSourceAliased(joinParts: parts)
+            return JoinSourceAliased(
+                joinParts: parts,
+                canBeContextSafe: canBeContextSafe,
+                hasCanonicalMode: hasCanonicalMode,
+                sourceIsContextSafe: sourceIsContextSafe,
+                metadata: _joinFragmentMetadata
+            )
         }
 
-        func addingOn(_ predicateParts: [SQLPart]) -> JoinOnQualified {
+        func addingOn(_ request: OnRequest) -> JoinOnQualified {
             var parts = joinParts
-            if !predicateParts.isEmpty {
+            if !request.predicateParts.isEmpty {
                 parts.append(o: .space, .custom("ON"), .space)
-                parts.append(contentsOf: predicateParts)
+                parts.append(contentsOf: request.predicateParts)
             }
-            return JoinOnQualified(joinParts: parts)
+            let safe = canBeContextSafe && request.isContextSafe
+            return JoinOnQualified(
+                joinParts: parts,
+                metadata: _SQLPreparationJoinFragmentMetadata(
+                    safety: safe ? .safe : .unsafe,
+                    references: _joinFragmentMetadata.references + request.references
+                )
+            )
         }
 
         func addingUsing(_ names: [String]) -> JoinUsing {
@@ -48,27 +92,54 @@ public enum JoinBuilder {
                 parts.append(SQLPartColumn(name))
             }
             parts.append(o: .closeBracket)
-            return JoinUsing(joinParts: parts)
+            return JoinUsing(
+                joinParts: parts,
+                metadata: _SQLPreparationJoinFragmentMetadata(
+                    safety: canBeContextSafe ? .safe : .unsafe,
+                    references: _joinFragmentMetadata.references
+                )
+            )
         }
     }
 
     public struct JoinSourceAliased: JoinState, SQLable {
         let joinParts: [SQLPart]
+        private let canBeContextSafe: Bool
+        let hasCanonicalMode: Bool
+        let sourceIsContextSafe: Bool
+        let _joinFragmentMetadata: _SQLPreparationJoinFragmentMetadata
 
-        init(joinParts: [SQLPart]) {
+        init(
+            joinParts: [SQLPart],
+            canBeContextSafe: Bool,
+            hasCanonicalMode: Bool,
+            sourceIsContextSafe: Bool,
+            metadata: _SQLPreparationJoinFragmentMetadata
+        ) {
             self.joinParts = joinParts
+            self.canBeContextSafe = canBeContextSafe
+            self.hasCanonicalMode = hasCanonicalMode
+            self.sourceIsContextSafe = sourceIsContextSafe
+            self._joinFragmentMetadata = metadata
         }
 
         public var parts: [SQLPart] { joinParts }
         public func finalize() -> SQLable { SQLableParts(rawParts: joinParts) }
 
-        func addingOn(_ predicateParts: [SQLPart]) -> JoinOnQualified {
+        func addingOn(_ request: OnRequest) -> JoinOnQualified {
             var parts = joinParts
-            if !predicateParts.isEmpty {
+            if !request.predicateParts.isEmpty {
                 parts.append(o: .space, .custom("ON"), .space)
-                parts.append(contentsOf: predicateParts)
+                parts.append(contentsOf: request.predicateParts)
             }
-            return JoinOnQualified(joinParts: parts)
+            let safe = canBeContextSafe && request.isContextSafe
+            return JoinOnQualified(
+                joinParts: parts,
+                metadata: _SQLPreparationJoinFragmentMetadata(
+                    safety: safe ? .safe : .unsafe,
+                    references: _joinFragmentMetadata.references + request.references
+                )
+            )
         }
 
         func addingUsing(_ names: [String]) -> JoinUsing {
@@ -79,15 +150,23 @@ public enum JoinBuilder {
                 parts.append(SQLPartColumn(name))
             }
             parts.append(o: .closeBracket)
-            return JoinUsing(joinParts: parts)
+            return JoinUsing(
+                joinParts: parts,
+                metadata: _SQLPreparationJoinFragmentMetadata(
+                    safety: canBeContextSafe ? .safe : .unsafe,
+                    references: _joinFragmentMetadata.references
+                )
+            )
         }
     }
 
     public struct JoinOnQualified: JoinState, SQLable {
         let joinParts: [SQLPart]
+        let _joinFragmentMetadata: _SQLPreparationJoinFragmentMetadata
 
-        init(joinParts: [SQLPart]) {
+        init(joinParts: [SQLPart], metadata: _SQLPreparationJoinFragmentMetadata) {
             self.joinParts = joinParts
+            self._joinFragmentMetadata = metadata
         }
 
         public var parts: [SQLPart] { joinParts }
@@ -97,9 +176,11 @@ public enum JoinBuilder {
     public struct JoinUsing: JoinState, FromBuilder.AliasableCurrent, SQLable {
         public typealias Aliased = JoinUsingAliased
         let joinParts: [SQLPart]
+        let _joinFragmentMetadata: _SQLPreparationJoinFragmentMetadata
 
-        init(joinParts: [SQLPart]) {
+        init(joinParts: [SQLPart], metadata: _SQLPreparationJoinFragmentMetadata) {
             self.joinParts = joinParts
+            self._joinFragmentMetadata = metadata
         }
 
         public var parts: [SQLPart] { joinParts }
@@ -109,15 +190,17 @@ public enum JoinBuilder {
             var parts = joinParts
             parts.append(o: .space, .custom("AS"), .space)
             parts.append(SQLPartAlias(name))
-            return JoinUsingAliased(joinParts: parts)
+            return JoinUsingAliased(joinParts: parts, metadata: _joinFragmentMetadata)
         }
     }
 
     public struct JoinUsingAliased: JoinState, SQLable {
         let joinParts: [SQLPart]
+        let _joinFragmentMetadata: _SQLPreparationJoinFragmentMetadata
 
-        init(joinParts: [SQLPart]) {
+        init(joinParts: [SQLPart], metadata: _SQLPreparationJoinFragmentMetadata) {
             self.joinParts = joinParts
+            self._joinFragmentMetadata = metadata
         }
 
         public var parts: [SQLPart] { joinParts }
@@ -126,8 +209,18 @@ public enum JoinBuilder {
 
     public struct OnRequest: SQLable {
         let predicateParts: [SQLPart]
+        let isContextSafe: Bool
+        let references: [_SQLPreparationSemanticReference]
 
-        init(parts: [SQLPart]) { self.predicateParts = parts }
+        init(capture: _SQLPreparationSemanticCapture) {
+            self.predicateParts = capture.parts
+            self.isContextSafe = SQLJoinBuilder.isTrustedContextSafePredicate(capture)
+            if case .trusted(let snapshot) = capture {
+                self.references = snapshot.provenance.references
+            } else {
+                self.references = []
+            }
+        }
 
         public var parts: [SQLPart] {
             guard !predicateParts.isEmpty else { return [] }
@@ -156,9 +249,21 @@ public enum JoinBuilder {
     }
 }
 
+extension JoinBuilder.JoinOpen: _SQLPreparationJoinFragmentProviding {}
+extension JoinBuilder.JoinSourceAliased: _SQLPreparationJoinFragmentProviding {}
+extension JoinBuilder.JoinOnQualified: _SQLPreparationJoinFragmentProviding {}
+extension JoinBuilder.JoinUsing: _SQLPreparationJoinFragmentProviding {}
+extension JoinBuilder.JoinUsingAliased: _SQLPreparationJoinFragmentProviding {}
+
 public extension JoinBuilder.JoinState {
     func asFromItem() -> FromBuilder.FromItem {
-        FromBuilder.FromItem(kind: .joinContinuation, parts: finalize().parts)
+        let metadata = (self as? any _SQLPreparationJoinFragmentProviding)?._joinFragmentMetadata
+            ?? _SQLPreparationJoinFragmentMetadata(safety: .unsafe, references: [])
+        return FromBuilder.FromItem(
+            kind: .joinContinuation,
+            parts: finalize().parts,
+            joinFragmentMetadata: metadata
+        )
     }
 }
 
@@ -220,14 +325,14 @@ extension FromBuilder {
         accumulated: Partial<JoinBuilder.JoinOpen>,
         next: JoinBuilder.OnRequest
     ) -> Partial<JoinBuilder.JoinOnQualified> {
-        Partial(completed: accumulated.completed, current: accumulated.current.addingOn(next.predicateParts))
+        Partial(completed: accumulated.completed, current: accumulated.current.addingOn(next))
     }
 
     public static func buildPartialBlock(
         accumulated: Partial<JoinBuilder.JoinSourceAliased>,
         next: JoinBuilder.OnRequest
     ) -> Partial<JoinBuilder.JoinOnQualified> {
-        Partial(completed: accumulated.completed, current: accumulated.current.addingOn(next.predicateParts))
+        Partial(completed: accumulated.completed, current: accumulated.current.addingOn(next))
     }
 
     public static func buildPartialBlock(

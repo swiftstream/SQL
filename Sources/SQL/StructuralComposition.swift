@@ -324,6 +324,122 @@ enum _SQLStructuralComposition {
         return SQLableParts(rawParts: [updatedRoot] + value.suffix + appendedParts)
     }
 
+    /// Appends a continuation using one already-captured receiver snapshot and
+    /// an explicit SQL-owned semantic update for its exact statement root.
+    static func semanticallyAppending(
+        _ newParts: [SQLPart],
+        to baseParts: [SQLPart],
+        provenance: _SQLPreparationSemanticProvenance?,
+        spacing: _SQLStructuralSpacingPolicy = .normalizedContinuation
+    ) -> SQLable {
+        func continuationParts(
+            _ parts: [SQLPart],
+            after existingParts: [SQLPart]
+        ) -> [SQLPart] {
+            guard let first = parts.first as? SQLPartOperator,
+                  first._value == " " else {
+                return parts
+            }
+
+            if existingParts.isEmpty,
+               !parts.isEmpty {
+                return Array(parts.dropFirst())
+            }
+
+            if let last = existingParts.last as? SQLPartOperator,
+               last._value == " " {
+                return Array(parts.dropFirst())
+            }
+
+            return parts
+        }
+
+        func partsToAppend(after existingParts: [SQLPart]) -> [SQLPart] {
+            switch spacing {
+            case .normalizedContinuation:
+                return continuationParts(newParts, after: existingParts)
+            case .literal:
+                return newParts
+            }
+        }
+
+        let value = decompose(baseParts)
+        guard let root = value.frame else {
+            let appendedParts = partsToAppend(after: value.completeValue)
+            return SQLableParts(rawParts: value.completeValue + appendedParts)
+        }
+
+        let spacingParts = value.suffix.isEmpty ? root.children : value.suffix
+        let appendedParts = partsToAppend(after: spacingParts)
+        guard value.suffix.isEmpty else {
+            let updatedRoot = root.appending([])
+            return SQLableParts(rawParts: [updatedRoot] + value.suffix + appendedParts)
+        }
+
+        let updatedRoot: SQLStructuralFramePart
+        if baseParts.count == 1,
+           root.region == .statement,
+           let provenance {
+            updatedRoot = root.semanticallyAppending(appendedParts, provenance: provenance)
+        } else {
+            updatedRoot = root.appending(appendedParts)
+        }
+        let updatedParts: [SQLPart] = [updatedRoot]
+        if let provenance,
+           let snapshot = _SQLPreparationSemanticInstantiation.trustedTopLevelSnapshot(in: updatedParts) {
+            return _SQLPreparationSemanticValue(snapshot: snapshot)
+        }
+        return SQLableParts(rawParts: updatedParts)
+    }
+
+    /// Appends one already-lowered QueryParts WHERE conjunction while keeping
+    /// the exact trusted statement frame when its provenance is supported.
+    static func appendingWhereConjunction(
+        _ predicate: SQLable,
+        to base: SQLable
+    ) -> SQLable {
+        let baseParts = base.parts
+        let predicateCapture = _SQLPreparationSemanticInstantiation
+            .captureForSemanticEmbedding(predicate)
+        let appendedParts: [SQLPart] = [
+            SQLPartOperator.space,
+            SQLPartOperator.and,
+            SQLPartOperator.space
+        ] + predicateCapture.parts
+        let provenance = _SQLPreparationStatementComposition.whereAndProvenance(
+            from: baseParts,
+            predicateCapture: predicateCapture
+        )
+        return semanticallyAppending(
+            appendedParts,
+            to: baseParts,
+            provenance: provenance,
+            spacing: .literal
+        )
+    }
+
+    /// Lowers one JOIN occurrence while updating only the exact trusted
+    /// statement root. JOIN always removes statement detail; context survives
+    /// only when the prior statement and the captured JOIN are both safe.
+    static func appendingStatementJoin(
+        _ join: SQLJoinBuilder,
+        to base: SQLable
+    ) -> SQLable {
+        let capture = join.captureSemantic()
+        let baseParts = base.parts
+        let appendedParts = [SQLPartOperator.space] + capture.parts
+        let provenance = _SQLPreparationStatementComposition.joinProvenance(
+            from: baseParts,
+            joinIsContextSafe: capture.isContextSafe,
+            joinReferences: capture.references
+        )
+        return semanticallyAppending(
+            appendedParts,
+            to: baseParts,
+            provenance: provenance
+        )
+    }
+
     /// Reconstructs a receiver-preserving, append-only fluent operation.
     /// Callers must build `resultParts` by starting with `base.parts` and only
     /// appending a known continuation tail. That invariant makes the count

@@ -159,13 +159,16 @@ final class SQLPreparationRenderer {
             trace = traceIsComplete ? .complete(unsafeValueOccurrences) : .unavailable
         }
 
+        let semanticFinalization = finalizeSemanticObservation(semanticSnapshot)
         return .init(
             prepared: prepared,
             unsafeValueTrace: trace,
-            semanticFinalization: finalizeSemanticObservation(semanticSnapshot),
-            // Wave A records trusted occurrence dispositions but does not yet
-            // own statement provenance from which public facts can be emitted.
-            preparationTrace: .unavailable
+            semanticFinalization: semanticFinalization,
+            preparationTrace: finalizePreparationTrace(
+                semanticSnapshot,
+                finalization: semanticFinalization,
+                prepared: prepared
+            )
         )
     }
 
@@ -223,6 +226,31 @@ final class SQLPreparationRenderer {
             return
         }
         semanticOccurrenceDispositions[occurrenceId] = disposition
+    }
+
+    private func finalizePreparationTrace(
+        _ snapshot: _SQLPreparationSemanticSnapshot?,
+        finalization: _SQLPreparationSemanticFinalization,
+        prepared: SQLPrepared
+    ) -> SQLPreparationTrace {
+        guard mode == .observeUnsafeValues,
+              finalization.status == .complete,
+              finalization.isDialectEligible,
+              let statement = snapshot?.provenance.statementPayload else {
+            return .unavailable
+        }
+
+        guard let publicStatement = statement.publicStatementTrace(
+            dispositions: finalization.dispositions
+        ) else {
+            return .unavailable
+        }
+
+        return .complete(SQLPreparationSemantics(
+            preparedBindingCount: prepared.splitted.values.count,
+            connectionContext: statement.publicConnectionContext,
+            statement: publicStatement
+        ))
     }
 
     private func render(

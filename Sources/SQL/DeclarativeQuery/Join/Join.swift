@@ -17,9 +17,12 @@ public func => (
 
 /// Requests a typed JOIN source that can be continued by `As`, `On`, or `Using`.
 public func Join(_ mode: JoinMode, _ source: SQLable) -> JoinBuilder.JoinOpen {
-    JoinBuilder.JoinOpen(
-        modeParts: mode.parts,
-        sourceParts: _SQLStructuralComposition.nestedEmbeddingParts(from: source.parts)
+    let sourceCapture = SQLJoinBuilder.captureSource(source)
+    return JoinBuilder.JoinOpen(
+        mode: mode,
+        sourceParts: _SQLStructuralComposition.nestedEmbeddingParts(from: sourceCapture.parts),
+        sourceIsContextSafe: sourceCapture.isContextSafe,
+        sourceReferences: sourceCapture.references
     )
 }
 
@@ -29,20 +32,28 @@ public func Join(
     @SQLBuilder _ content: () -> SQLBuilder.Root
 ) -> JoinBuilder.JoinOpen {
     let query = content()
-    let sourceParts = _SQLStructuralComposition.nestedEmbeddingParts(from: query.parts)
-    return JoinBuilder.JoinOpen(modeParts: mode.parts, sourceParts: sourceParts)
+    let sourceCapture = SQLJoinBuilder.captureSource(query)
+    let sourceParts = _SQLStructuralComposition.nestedEmbeddingParts(from: sourceCapture.parts)
+    return JoinBuilder.JoinOpen(
+        mode: mode,
+        sourceParts: sourceParts,
+        sourceIsContextSafe: sourceCapture.isContextSafe,
+        sourceReferences: sourceCapture.references
+    )
 }
 
 /// Predicate continuation for the immediately open JOIN item.
 public func On(
     @PredicateBuilder _ body: () -> PredicateBuilder.Components
 ) -> JoinBuilder.OnRequest {
-    JoinBuilder.OnRequest(parts: body().parts)
+    JoinBuilder.OnRequest(capture: _SQLPreparationSemanticInstantiation
+        .captureForSemanticEmbedding(body()))
 }
 
 /// Concise predicate continuation for the immediately open JOIN item.
 public func On(_ predicate: SQLable) -> JoinBuilder.OnRequest {
-    JoinBuilder.OnRequest(parts: predicate.parts)
+    JoinBuilder.OnRequest(capture: _SQLPreparationSemanticInstantiation
+        .captureForSemanticEmbedding(predicate))
 }
 
 /// Allows the explicit SQL boolean literal form `On(true)`.

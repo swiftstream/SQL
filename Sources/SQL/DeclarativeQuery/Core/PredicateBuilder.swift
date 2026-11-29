@@ -6,30 +6,60 @@ import Foundation
 /// contribute no parts and never synthesize `TRUE` / `FALSE` / empty parentheses.
 @resultBuilder
 public enum PredicateBuilder {
+    struct Fragment {
+        let parts: [SQLPart]
+        let predicateShape: _SQLPreparationPredicateShape?
+        let references: [_SQLPreparationSemanticReference]
+    }
+
     /// Public builder product for reusable clause owners.
     ///
     /// Storage is module-internal only; ordinary call sites receive this type
     /// from the builder and consume it as `SQLable`.
-    public struct Components: SQLable {
-        let fragments: [[SQLPart]]
+    public struct Components: _SQLPreparationPredicateCarrier {
+        let fragments: [Fragment]
+        let _preparationSemanticSnapshot: _SQLPreparationSemanticSnapshot
 
-        init(fragments: [[SQLPart]]) {
+        init(fragments: [Fragment]) {
             self.fragments = fragments
+            _preparationSemanticSnapshot = _PredicateComposition.semanticSnapshot(
+                fragments,
+                with: .and,
+                parenthesized: false
+            )
+        }
+
+        var _preparationPredicateShape: _SQLPreparationPredicateShape {
+            _preparationSemanticSnapshot.provenance.predicateShape ?? .unavailable
         }
 
         public var parts: [SQLPart] {
-            _PredicateComposition.join(fragments, with: .and, parenthesized: false)
+            _preparationSemanticSnapshot.parts
         }
     }
 
     public static func buildExpression(
         _ expression: SQLable
     ) -> Components {
-        let snapshot = expression.parts
-        guard !snapshot.isEmpty else {
+        let capture = _SQLPreparationSemanticInstantiation.captureForSemanticEmbedding(expression)
+        guard !capture.parts.isEmpty else {
             return Components(fragments: [])
         }
-        return Components(fragments: [snapshot])
+
+        switch capture {
+        case .trusted(let snapshot):
+            return Components(fragments: [Fragment(
+                parts: snapshot.parts,
+                predicateShape: snapshot.provenance.predicateShape,
+                references: snapshot.references
+            )])
+        case .untrusted(let parts), .unavailable(let parts):
+            return Components(fragments: [Fragment(
+                parts: parts,
+                predicateShape: nil,
+                references: []
+            )])
+        }
     }
 
     public static func buildBlock(
@@ -69,6 +99,28 @@ public enum PredicateBuilder {
 /// second AST, scan rendered SQL, infer ownership from prior operator tokens,
 /// or hold ambient mutable state.
 enum _PredicateComposition {
+    enum LogicalOperator {
+        case and
+        case or
+
+        var part: SQLPartOperator {
+            switch self {
+            case .and: .and
+            case .or: .or
+            }
+        }
+
+        func combining(
+            _ lhs: _SQLPreparationPredicateShape,
+            _ rhs: _SQLPreparationPredicateShape
+        ) -> _SQLPreparationPredicateShape {
+            switch self {
+            case .and: .and(lhs, rhs)
+            case .or: .or(lhs, rhs)
+            }
+        }
+    }
+
     static func join(
         _ fragments: [[SQLPart]],
         with operator: SQLPartOperator,
@@ -100,6 +152,51 @@ enum _PredicateComposition {
         }
         return parts
     }
+
+    static func semanticSnapshot(
+        _ fragments: [PredicateBuilder.Fragment],
+        with logicalOperator: LogicalOperator,
+        parenthesized: Bool
+    ) -> _SQLPreparationSemanticSnapshot {
+        let surviving = fragments.filter { !$0.parts.isEmpty }
+        let parts = join(
+            surviving.map(\.parts),
+            with: logicalOperator.part,
+            parenthesized: parenthesized
+        )
+        let references = surviving.flatMap(\.references)
+
+        guard let firstShape = surviving.first?.predicateShape,
+              firstShape.isContextSafe else {
+            return _SQLPreparationSemanticSnapshot(
+                parts: parts,
+                provenance: _SQLPreparationSemanticProvenance(references: references)
+            )
+        }
+
+        var shape = firstShape
+        for fragment in surviving.dropFirst() {
+            guard let nextShape = fragment.predicateShape,
+                  nextShape.isContextSafe else {
+                return _SQLPreparationSemanticSnapshot(
+                    parts: parts,
+                    provenance: _SQLPreparationSemanticProvenance(references: references)
+                )
+            }
+            shape = logicalOperator.combining(shape, nextShape)
+        }
+        guard shape.isContextSafe,
+              shape.hasTrackedEqualityOccurrences(matching: references) else {
+            return _SQLPreparationSemanticSnapshot(
+                parts: parts,
+                provenance: _SQLPreparationSemanticProvenance(references: references)
+            )
+        }
+        return _SQLPreparationSemanticSnapshot(
+            parts: parts,
+            provenance: _SQLPreparationSemanticProvenance(predicateShape: shape)
+        )
+    }
 }
 
 /// Explicit grouped `AND` composition with owned parentheses.
@@ -108,12 +205,15 @@ enum _PredicateComposition {
 public func And(
     @PredicateBuilder _ body: () -> PredicateBuilder.Components
 ) -> SQLable {
-    let joined = _PredicateComposition.join(
+    let snapshot = _PredicateComposition.semanticSnapshot(
         body().fragments,
         with: .and,
         parenthesized: true
     )
-    return SQLableParts(rawParts: joined)
+    guard !snapshot.parts.isEmpty else {
+        return SQLableParts(rawParts: snapshot.parts)
+    }
+    return _SQLPreparationCanonicalPredicate(_preparationSemanticSnapshot: snapshot)
 }
 
 /// Explicit grouped `OR` composition with owned parentheses.
@@ -122,10 +222,13 @@ public func And(
 public func Or(
     @PredicateBuilder _ body: () -> PredicateBuilder.Components
 ) -> SQLable {
-    let joined = _PredicateComposition.join(
+    let snapshot = _PredicateComposition.semanticSnapshot(
         body().fragments,
         with: .or,
         parenthesized: true
     )
-    return SQLableParts(rawParts: joined)
+    guard !snapshot.parts.isEmpty else {
+        return SQLableParts(rawParts: snapshot.parts)
+    }
+    return _SQLPreparationCanonicalPredicate(_preparationSemanticSnapshot: snapshot)
 }
