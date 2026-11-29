@@ -26,7 +26,8 @@ Treat that pair as one dialect architecture bundle for context-budget purposes.
 9. Preserve established supported-dialect output byte-for-byte unless a separately approved bug fix changes it.
 10. For Duck Swift naming, canonical public dialect syntax is `.duck` / `prepare(.duck)`. If a genuinely Duck-specific implementation prefix is needed, use `Duck...` / `duck...`, never new `DuckDB...` / `duckDB...` Swift prefixes. Human prose may say DuckDB and the internal id may remain `"duckdb"`.
 11. Write a detailed implementation-ready `.artifacts` plan and independently audit it before code.
-12. Decompose large implementation into sequential surgical tasks with explicit native-validation gates when renderer tests cannot prove parser/binder behavior.
-13. After implementation/native audit passes, update only the target dialect owner with new verified facts. Do not duplicate those details in `DIALECT_RENDERING.md` or other dialect docs.
+12. When the built-in dialect is expected to participate in `prepareObserving(_:)` statement semantics, audit the module-internal semantic-finalization eligibility explicitly. Eligibility is a library-owned capability, not something downstream custom dialects can adopt. A new built-in dialect must earn that opt-in with the relevant semantic-trace matrix and fail-closed coverage; do not enable it merely to mirror another dialect or make tests green. Downstream custom dialects must keep their established SQL/bind behavior while preparation semantics remain `.unavailable`.
+13. Decompose large implementation into sequential surgical tasks with explicit native-validation gates when renderer tests cannot prove parser/binder behavior.
+14. After implementation/native audit passes, update only the target dialect owner with new verified facts. Do not duplicate those details in `DIALECT_RENDERING.md` or other dialect docs.
 
 For PostgreSQL/MySQL, the current dialect owners are intentionally compact seeds until dedicated mega-audits expand them. Do not invent missing details for symmetry.

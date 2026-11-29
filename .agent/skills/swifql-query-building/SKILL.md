@@ -15,7 +15,8 @@ Use this workflow for downstream code that consumes the canonical `SQL` module.
 5. Keep ordinary dynamic or untrusted values on SQL's normal value/bind path. If the resolved package version exposes bind-aware `SQLRaw` and explicit raw structure is genuinely required, runtime value data may use labeled `\(bind:)` interpolation inside that raw fragment. Never use ordinary Swift/String interpolation to splice runtime data into raw SQL text, and never bind identifiers or SQL structure as data.
 6. Prepare using the actual target dialect supported by the installed version: `.psql`, `.mysql`, or `.duck` when available there.
 7. Use `.plain` to inspect rendered SQL with values formatted inline. Use `.splitted` for driver-facing SQL plus the ordered bind values.
-8. Stop after construction and preparation. SQL builds SQL; database execution belongs to a driver or an integration layer such as Bridges.
+8. In package versions that expose `prepareObserving(_:)`, driver/integration code that needs conservative SQL-owned statement facts may use it instead of inventing semantics from rendered SQL. Its `prepared` value is the output of the same preparation traversal; `preparationTrace` is fail-closed and may be `.unavailable` when the library cannot prove trustworthy semantics for that exact composition/dialect. Treat `.complete(... statement: .unavailable)` as a trustworthy observation with no direct statement-shape precision, not as permission to infer the missing shape from SQL text.
+9. Stop after construction and preparation. SQL builds SQL; database execution belongs to a driver or an integration layer such as Bridges.
 
 For explicit structural identifiers, current `master` uses the canonical `DB.*` namespace. If the resolved consumer is on SQL 2.x, use the structural API actually present in that version rather than backporting newer names.
 
