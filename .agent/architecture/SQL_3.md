@@ -1,23 +1,25 @@
 # SQL 3.x Architecture and Accepted Design
 
-This file is the compact SQL 3 major-line overlay. It records the accepted delta from the SQL 2.2 baseline and the stable implementation state carried through SQL 3.x. SQL 3.0.0 remains the previous immutable published release at commit `ae6aedb064f882b67488c8fb27ead5bc0a65bc43` and annotated tag `3.0.0`; SQL 3.1.0 is the current stable line represented by this release snapshot.
+This file is the compact SQL 3 major-line overlay. It records the accepted delta from the SQL 2.2 baseline and the stable implementation state carried through SQL 3.x. SQL 3.2.0 is the current stable source/release snapshot. SQL 3.1.0 is the previous immutable published stable release at commit `b0c81191c3494d91b84b5382092e99c64d5c4647` and annotated tag `3.1.0`; SQL 3.0.0 remains an earlier immutable published release.
 
 Load this file for SQL 3.x architecture, migration, compatibility, release-history, or follow-up work. Historical SQL 2.2 behavior remains relevant only where this overlay explicitly contrasts the previous stable line.
 
 ## Status
 
-- Current stable release: SQL 3.1.0.
-- Immutable release commit: `b0c81191c3494d91b84b5382092e99c64d5c4647`.
-- Annotated release tag: `3.1.0`, tag object `8f751b9ec46b43f88148956948dae3b7c31fadd7`.
-- Verified GitHub Release: `🛡️ SQL 3.1.0`, release ID `419720138`, published at `2026-10-21T15:24:50Z`.
-- Canonical corrected GitHub Release body SHA-256: `70f157572d14ff2233bed91145b437b2a6988bed1799861e71812524c82d56a7`.
+- Current stable source/release snapshot: SQL 3.2.0.
+- SQL 3.2.0 remote publication identity is intentionally recorded separately after publication; no tag/GitHub Release facts are invented here before they exist.
+- Previous immutable published stable release: SQL 3.1.0.
+- Previous immutable release commit: `b0c81191c3494d91b84b5382092e99c64d5c4647`.
+- Previous annotated release tag: `3.1.0`, tag object `8f751b9ec46b43f88148956948dae3b7c31fadd7`.
+- Previous verified GitHub Release: `🛡️ SQL 3.1.0`, release ID `419720138`, published at `2026-10-21T15:24:50Z`.
+- Previous canonical corrected GitHub Release body SHA-256: `70f157572d14ff2233bed91145b437b2a6988bed1799861e71812524c82d56a7`.
 - SQL 3.1 source delta: `34a6b9cf60f47860624d41654b03d8b52f0a23c1` adds Swift 6 table-metadata isolation compatibility and lower-snake-case implicit table names.
-- Previous immutable release commit: `ae6aedb064f882b67488c8fb27ead5bc0a65bc43`.
-- Previous annotated release tag: `3.0.0`, tag object `966136c265d23c59477416ccb710c612fe888511`.
-- Previous verified GitHub Release: `🗃️ SQL 3.0.0`, release ID `415777873`.
+- Earlier immutable release commit: `ae6aedb064f882b67488c8fb27ead5bc0a65bc43`.
+- Earlier annotated release tag: `3.0.0`, tag object `966136c265d23c59477416ccb710c612fe888511`.
+- Earlier verified GitHub Release: `🗃️ SQL 3.0.0`, release ID `415777873`.
 - No standalone SQL 2.3.0 exists.
 - The accepted major-version design is independently audited.
-- Foundation, qualified key-path/dialect integration, model/manual structural namespace integration, and bind-aware `SQL.raw` were published in 3.0.0 and are carried forward by 3.1.0.
+- Foundation, qualified key-path/dialect integration, model/manual structural namespace integration, and bind-aware `SQL.raw` were published in 3.0.0, carried forward by 3.1.0, and remain part of the current stable 3.2.0 source/release snapshot.
 - Bind-aware raw interpolation is closed as product work: `SQLRaw` plus labeled `\(bind:)` preserves existing `raw(String)`/`String.raw` compatibility and uses the ordinary one-pass preparation/bind pipeline.
 
 ## Compatibility posture
