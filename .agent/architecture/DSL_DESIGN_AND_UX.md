@@ -5477,3 +5477,22 @@ The same rule applies inside SQL-shaped value/DML builders when rendering is det
 The declarative result-builder implementation must be simplified or widened wherever necessary to preserve maximal fragment composition. Existing rendering, binding order, identifier safety, structural-frame behavior, and dialect-specific preparation semantics remain protected.
 
 Any current implementation plan, compiler-contract candidate, or audit that assumes whole-statement compile-time grammar enforcement must be re-adjudicated against DESIGN-037 before staging or commit.
+
+## DESIGN-038 - Preparation observation is conservative capability, not a semantic oracle
+
+`prepareObserving(_:)` is an additive driver/integration surface over the exact same SQL preparation operation that produces executable SQL and ordered binds. It may expose SQL-owned statement facts only when the library can prove them from trusted structural provenance and the exact selected render.
+
+Public UX rules:
+
+- ordinary query construction remains SQL-first and unchanged; users do not author a second semantic DSL merely to make observation work;
+- `prepare(_:)` remains the ordinary preparation API; `prepareObserving(_:)` is for consumers that genuinely need conservative SQL-owned statement facts;
+- `.unavailable` is a valid, intentional result for custom/raw/unsupported composition and must not be treated as a failure of ordinary SQL execution;
+- `.complete(... statement: .unavailable)` means the observation itself is trustworthy while direct statement-shape precision is unavailable;
+- semantic binding indices belong only to the sibling prepared value returned by the same observation operation;
+- callers must never recover missing statement semantics by parsing rendered SQL, matching tokens, or assuming that visually equivalent custom composition has library-owned trust;
+- exact immutable copying of a trusted library-owned value may preserve observation capability, while public reconstruction or arbitrary parts surgery does not grant private provenance;
+- custom `SQLDialect` implementations remain ordinary rendering extension points, not a public trust-escalation mechanism for preparation semantics.
+
+Observation must preserve composition invariance where SQL already owns the same semantic construct: fluent, helper, incremental, declarative, PredicateBuilder, and QueryParts forms should report equivalent facts when they render the same supported SQL-owned shape. Where a generic/manual path cannot preserve trusted provenance, execution/rendering compatibility wins and the semantic trace fails closed.
+
+This design does not approve a public/general SQL AST, a statement parser, token-derived semantics, or a second renderer. Any future expansion of semantic precision must extend the existing parts/provenance/preparation architecture conservatively and pass the same compatibility/non-forgeability review.

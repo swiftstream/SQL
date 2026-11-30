@@ -10,8 +10,13 @@ This is a navigation aid, not an architecture contract. Use it to locate the sma
 
 - `Sources/SQL/SQLable.swift` — public `SQLable`/`SQLPart`, structural-frame-aware `SQLableParts`, ordinary and observed preparation entrypoints.
 - `Sources/SQL/SQLRaw.swift` — public value-semantic bind-aware raw interpolation carrier; literal chunks remain raw SQL text and explicit labeled `\(bind:)` values lower to ordinary unsafe-value parts.
-- `Sources/SQL/PreparationObservation.swift` — single shared recursive preparation renderer/collector plus unsafe-value provenance, ordered prepared text/bind output segments, complete/unavailable trace state, and zero-SQL observation-marker handling.
-- `Sources/SQL/StructuralComposition.swift` — public structural SQL-region/frame model, open clause owner/kind identities, `structurallyAppending(_:)`.
+- `Sources/SQL/PreparationObservation.swift` — single shared recursive preparation renderer/collector for ordinary preparation, unsafe-value observation, and preparation-semantic observation; owns ordered prepared text/bind segments, renderer occurrence dispositions, fail-closed finalization, and zero-SQL observation markers.
+- `Sources/SQL/PreparationSemanticTrace.swift` — public read-only preparation-semantic result/value types exposed by `prepareObserving(_:)`, including connection context, direct statement traces, structural references, predicate/detail carriers, and binding-index contracts.
+- `Sources/SQL/PreparationSemanticInstantiation.swift` — central trusted semantic snapshot capture/validation and the one occurrence-ID freshening/remap authority used at semantic embedding boundaries.
+- `Sources/SQL/PreparationSemanticPredicate.swift` — immutable canonical predicate semantic capture and fail-closed predicate-shape provenance; public mutable predicates remain render-compatible but untrusted for semantic precision.
+- `Sources/SQL/PreparationSemanticStatement.swift` — shared statement/DML semantic composition and bounded direct SELECT/INSERT/UPDATE/DELETE precision helpers, including canonical RETURNING-star restoration rules.
+- `Sources/SQL/PreparationSemanticStructure.swift` — structural relation/column/projection extraction and canonical structural semantic helpers.
+- `Sources/SQL/StructuralComposition.swift` — public structural SQL-region/frame model, open clause owner/kind identities, generic structural continuation, and private SQL-owned preparation provenance carried by trusted frames.
 - `Sources/SQL/Parts/GroupByPart.swift` — owner-sensitive GROUP BY part.
 - `Sources/SQL/Parts/OrderByPart.swift` — owner-sensitive ORDER BY part.
 - `Sources/SQL/Prepared.swift` — immutable prepared result backed by one ordered text/bind segment stream plus original/formatted value collectors; exposes shared `plain` and `splitted` views.
@@ -145,6 +150,9 @@ The query/bind graph itself remains intentionally non-Sendable where its semanti
 - `Tests/SQLTests/FnTests.swift` - function/date migration coverage.
 - `Tests/SQLTests/EstablishedOperatorCompatibilityTests.swift` - established compatibility guard.
 - `Tests/SQLTests/PreparationObservationTests.swift` - same-render unsafe-value provenance, one-evaluation, fail-closed custom-hook, Duck consumed-value, and built-in compatibility coverage.
+- `Tests/SQLTests/PreparationSemanticTraceTests.swift` / `PreparationSemanticProvenanceTests.swift` / `PreparationSemanticStructureTests.swift` - public trace value contracts, renderer-owned occurrence dispositions, private provenance/non-forgeability, malformed-graph failure, relation/column/projection extraction, exact-copy versus reconstruction behavior, and built-in/custom dialect trust boundaries.
+- `Tests/SQLTests/PreparationSemanticPredicateTests.swift` / `PreparationSemanticSelectTests.swift` / `PreparationSemanticJoinTests.swift` / `PreparationSemanticCompositionTests.swift` - canonical predicate semantics, direct SELECT detail, JOIN/context degradation, PredicateBuilder/QueryParts/declarative/helper parity, central freshening, top-level sibling injection, and stateful one-evaluation regressions.
+- `Tests/SQLTests/PreparationSemanticDMLTests.swift` - bounded direct INSERT/UPDATE/DELETE semantics, exact assignment/value/predicate binding indices, captured-target one-evaluation, Row/Values storage rules, unsupported DML fail-closed behavior, and canonical RETURNING-star restoration.
 - `Tests/SQLTests/RawInterpolationTests.swift` - bind-aware `SQLRaw` API, old String-route compatibility, cross-dialect placeholder/value ordering, Optional behavior, marker-collision preservation, composition, and one-evaluation coverage.
 - `Tests/SQLTests/PureDateTests.swift` - PureDate semantics and Foundation interop.
 - `Tests/SQLTests/PureTimeTests.swift` - PureTime domain and canonical formatting.

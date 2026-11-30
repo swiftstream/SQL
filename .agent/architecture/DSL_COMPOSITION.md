@@ -77,3 +77,19 @@ The 2.0.0 migration from historically flattened statement/subquery/set-result ch
 Downstream helpers that manually append to `self.parts` may need to migrate to a public generic structural continuation API when their intent is to continue the current framed SQL region. Copying `parts` must remain meaningful and preserve the structural tree. The evidence-proven raw-composition contract is: a framed lhs plus an unframed rhs may continue the current root structurally, while two independently framed roots remain independent values rather than having ownership merged by guesswork. Production `~` design must preserve that semantic distinction and must not infer intent from tokens or semantic history.
 
 The 2.0.0 README/release/migration documentation must keep the reason and downstream impact of this structural change visible so users who inspect, copy, or extend `parts` are not surprised by it.
+
+### DSL-009 — Preparation semantics are structural metadata, not a second composition model
+
+The accepted 3.2.0 preparation-semantic trace reuses the existing `SQLable` / `[SQLPart]` composition graph. SQL-owned structural frames and immutable internal semantic carriers may retain private preparation provenance alongside the exact parts they own, but that provenance does not create a second public AST or a parallel builder hierarchy.
+
+Composition rules:
+
+- exact immutable copies of a trusted library-owned structural value may preserve its private provenance;
+- public reconstruction from visible structural fields does not manufacture trust;
+- generic non-empty append/mutation must degrade affected preparation precision unless a library-owned semantic continuation explicitly proves preservation;
+- canonical predicate provenance is captured immutably from the same parts that render; mutable public `SQLPredicate` remains ordinary render-compatible composition rather than a trust certificate;
+- `PredicateBuilder`, `QueryParts`, declarative builders, and DML owners must snapshot stateful children once and carry that exact snapshot forward rather than rediscovering semantics from a later `.parts` evaluation;
+- occurrence freshening belongs to the one central preparation-semantic instantiation owner, not to individual clauses/DML builders;
+- raw/custom/operator/token lookalikes remain valid ordinary SQL composition where supported but cannot fabricate trusted preparation semantics.
+
+Preparation provenance is additive observation capability only. Losing semantic precision through arbitrary manual parts surgery must not change ordinary SQL rendering or bind behavior; the trace fails closed instead.
