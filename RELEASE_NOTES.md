@@ -1,3 +1,118 @@
+# 3.2.0
+
+SQL 3.2.0 adds conservative preparation semantics for database drivers and integration layers. A consumer can now prepare executable SQL and, from that same operation, ask SQL what statement facts it can prove about the constructed query.
+
+Normal query source does not need to change. `prepare(_:)` remains the ordinary preparation API.
+
+## Observe a prepared SELECT
+
+```swift
+let tenantId = 41
+
+let query = SQL
+    .select(DB.Column("id"))
+    .from(DB.Table("events"))
+    .where(DB.Column("tenant_id") == tenantId)
+
+let observed = query.prepareObserving(.psql)
+let split = observed.prepared.splitted
+```
+
+`observed.prepared` is the executable preparation result. `observed.preparationTrace` describes conservative SQL-owned facts about that same preparation:
+
+```swift
+switch observed.preparationTrace {
+case .complete(let semantics):
+    if case .directSelect(let select) = semantics.statement {
+        print(select.relation.table) // events
+
+        if case .columns(let columns) = select.projection {
+            print(columns.first?.column as Any) // id
+        }
+
+        if case .andEqualities(let predicate) = select.predicate,
+           let bindingIndex = predicate.equalities.first?.bindingIndex {
+            let value = split.values[bindingIndex]
+            print(value) // 41
+        }
+    }
+
+case .unavailable:
+    break
+}
+```
+
+`preparedBindingCount` and every semantic `bindingIndex` refer only to the sibling `observed.prepared` returned by the same `prepareObserving(_:)` call.
+
+## Direct DML traces
+
+Supported SQL-owned direct INSERT, UPDATE, and DELETE shapes expose the same kind of conservative information.
+
+For example:
+
+```swift
+let update = SQL
+    .update(DB.Table("events"))
+    .set[items: DB.Column("name") == "Ada"]
+    .where(DB.Column("id") == 41)
+
+let observed = update.prepareObserving(.psql)
+
+if case .complete(let semantics) = observed.preparationTrace,
+   case .directUpdate(let trace) = semantics.statement {
+    print(trace.relation.table) // events
+    print(trace.assignments.first?.column.column as Any) // name
+    print(trace.assignments.first?.bindingIndex as Any) // 0
+}
+```
+
+The initial 3.2.0 precision intentionally stays narrow:
+
+- direct SELECT can report one direct relation, direct/all-column projection, and supported equality predicates;
+- direct INSERT requires an explicit direct target, explicit target columns, and one supported VALUES row;
+- direct UPDATE reports supported direct assignments and supported predicates;
+- direct DELETE reports the direct target and supported predicate;
+- SQL-owned `RETURNING *` can preserve retained direct DML detail;
+- unsupported, ambiguous, raw, custom, multi-source, or otherwise unproven shapes fail closed instead of guessing.
+
+## Fail-closed by design
+
+`SQLPreparationTrace.unavailable` does not mean the SQL failed to prepare. It means SQL cannot make a trustworthy semantic claim for that exact composition.
+
+A trace can also be `.complete` while `semantics.statement == .unavailable`. In that case the observation itself is trustworthy, but SQL intentionally exposes no direct statement-shape detail.
+
+Rendered SQL is never parsed to recover missing facts. Raw SQL that happens to look like a SELECT, or a newly reconstructed/custom structure that only resembles a supported query, does not automatically gain statement semantics.
+
+## Custom dialect compatibility
+
+Existing `SQLDialect` subclasses do not need a new required override.
+
+```swift
+final class MyDialect: SQLDialect {}
+
+let prepared = query.prepare(MyDialect())
+let observed = query.prepareObserving(MyDialect())
+```
+
+Ordinary SQL and bind behavior remain available through the existing dialect hooks. Preparation statement semantics are currently provided by the built-in PostgreSQL, MySQL, and Duck dialects; a downstream custom dialect receives `.unavailable` preparation semantics rather than an inferred result.
+
+## Unsafe-value observation remains compatible
+
+`prepareObservingUnsafeValues(_:)` remains source-compatible. It uses the same observation path and still returns the prepared SQL plus unsafe-value occurrence information. The returned `SQLObservedPrepared` now also exposes `preparationTrace`.
+
+## Validation
+
+SQL 3.2.0 was validated on both required compiler generations:
+
+- Apple Swift 6.3.3: full package 1,138 tests / 87 suites;
+- Apple Swift 6.4: full package 1,138 tests / 87 suites;
+- focused semantic DML coverage: 81 tests on both compiler lines;
+- normal `import SQL` external consumer passed on Swift 6.3.3 and Swift 6.4, including built-in dialects, custom dialect compatibility, custom `SQLable` composition, and fail-closed boundaries.
+
+For upgrade guidance, see [MIGRATION.md](MIGRATION.md).
+
+---
+
 # 3.1.0
 
 SQL 3.1.0 is a focused Swift 6 compatibility release for model-backed tables and columns.

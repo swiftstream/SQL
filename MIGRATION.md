@@ -54,12 +54,12 @@ The rename does **not** replace the model-backed type-safe DSL. Existing forms s
 
 ## Package dependency
 
-The canonical repository is now `https://github.com/SwiftStream/SQL`. SQL 2.0.0 requires Swift 6.3 or newer and exports product/module `SQL`.
+The canonical repository is `https://github.com/SwiftStream/SQL`. SQL 3.2.0 requires Swift 6.3 or newer and exports product/module `SQL`.
 
 ```swift
 .package(
     url: "https://github.com/SwiftStream/SQL",
-    from: "2.0.0"
+    from: "3.2.0"
 ),
 .target(name: "App", dependencies: [
     .product(name: "SQL", package: "SQL"),
@@ -67,6 +67,51 @@ The canonical repository is now `https://github.com/SwiftStream/SQL`. SQL 2.0.0 
 ```
 
 If your package still points at `SwifQL/SwifQL`, update the repository URL together with the product and module rename. The old repository/name remains relevant only when consuming historical SwifQL releases.
+
+## 3.2.0: preparation semantics are additive
+
+SQL 3.2.0 does not require normal query-source migration. Existing `prepare(_:)` calls, generated SQL, bind ordering, model-backed queries, custom `SQLable` values, and custom `SQLDialect` subclasses keep their existing role.
+
+If your driver or integration layer wants conservative statement facts, opt in with `prepareObserving(_:)`:
+
+```swift
+let observed = query.prepareObserving(.psql)
+let prepared = observed.prepared.splitted
+
+switch observed.preparationTrace {
+case .complete(let semantics):
+    // inspect semantics.statement when the supported shape is available
+    print(semantics.preparedBindingCount)
+
+case .unavailable:
+    // execute/use observed.prepared normally; no semantic claim is available
+    break
+}
+```
+
+Any `bindingIndex` in the semantic trace refers only to `observed.prepared.splitted.values` from that same call.
+
+### Existing unsafe-value observation
+
+`prepareObservingUnsafeValues(_:)` remains source-compatible and continues to return `SQLObservedPrepared`. It now uses the same observation path as `prepareObserving(_:)`; existing code that reads `prepared` or `unsafeValueTrace` does not need to change.
+
+### Custom SQLable and raw SQL
+
+Custom SQL remains render-compatible. SQL 3.2.0 deliberately does not infer statement facts from SQL text.
+
+If a custom `SQLable` composes public structural parts that an existing SQL-owned statement can understand, supported structural facts may participate. Opaque/raw/custom text still prepares normally but may produce `preparationTrace == .unavailable`.
+
+Do not add SQL parsing in your driver to compensate for `.unavailable`; that value is the intentional fail-closed boundary.
+
+### Custom dialects
+
+Existing `SQLDialect` subclasses do not gain a new required witness or override. Their ordinary SQL/bind rendering remains available through the established hooks.
+
+Preparation statement semantics are currently available for the built-in PostgreSQL, MySQL, and Duck dialects. A downstream custom dialect should expect `.unavailable` preparation semantics and continue using `observed.prepared` normally.
+
+### No database migration
+
+This feature changes observation metadata only. It does not rename schema objects, alter query SQL, reorder binds, execute migrations, or add an execution runtime.
 
 ## 3.1.0: Swift 6 table isolation and implicit table names
 

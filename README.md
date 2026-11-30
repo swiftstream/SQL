@@ -25,16 +25,16 @@ Generated SQL examples in this README use PostgreSQL `.plain` rendering unless n
 
 Requires Swift 6.3 or newer.
 
-SQL `3.1.0` is the current stable release. Install it with:
+SQL `3.2.0` is the current release line. Install it with:
 
 ```swift
 .package(
     url: "https://github.com/SwiftStream/SQL",
-    from: "3.1.0"
+    from: "3.2.0"
 )
 ```
 
-For source changes and compatibility notes, see [MIGRATION.md](MIGRATION.md). For the 3.1.0 summary and validation details, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
+For source changes and compatibility notes, see [MIGRATION.md](MIGRATION.md). For the 3.2.0 summary and validation details, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
 Then depend on product `SQL`:
 
@@ -435,6 +435,44 @@ your driver / connection / executor
 ```
 
 SQL does not manage connection pools, transaction policy, result decoding, or execution lifecycle.
+
+### Observe preparation semantics
+
+Drivers and integration layers that need conservative SQL-owned statement facts can use `prepareObserving(_:)`. It returns the prepared SQL/binds from the same preparation operation plus a fail-closed semantic trace:
+
+```swift
+let tenantId = 41
+
+let query = SQL
+    .select(DB.Column("id"))
+    .from(DB.Table("events"))
+    .where(DB.Column("tenant_id") == tenantId)
+
+let observed = query.prepareObserving(.psql)
+let split = observed.prepared.splitted
+
+switch observed.preparationTrace {
+case .complete(let semantics):
+    if case .directSelect(let select) = semantics.statement {
+        print(select.relation.table) // events
+
+        if case .andEqualities(let predicate) = select.predicate,
+           let bindingIndex = predicate.equalities.first?.bindingIndex {
+            let value = split.values[bindingIndex]
+            print(value) // 41
+        }
+    }
+
+case .unavailable:
+    break
+}
+```
+
+`bindingIndex` values are meaningful only for the sibling `observed.prepared.splitted.values` returned by that same call.
+
+The trace is intentionally conservative. Supported direct SQL-owned SELECT/INSERT/UPDATE/DELETE shapes can expose relation, projection/assignment/value, predicate, and exact bind-slot information. Raw/custom/unsupported shapes continue to prepare normally but may return `.unavailable`, and a trustworthy observation may still report `.complete` with `statement: .unavailable` when direct statement detail cannot be established.
+
+PostgreSQL, MySQL, and Duck participate in built-in preparation semantics. Existing custom `SQLDialect` subclasses keep their normal SQL and bind behavior; their preparation semantics remain `.unavailable`. `prepareObservingUnsafeValues(_:)` remains source-compatible and uses the same observation result.
 
 ## INSERT, UPDATE, and DELETE
 

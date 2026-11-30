@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.2.0
+
+- adds `prepareObserving(_:)`, returning the executable `SQLPrepared` result together with conservative SQL-owned preparation semantics from the same preparation operation
+- adds public read-only preparation trace types for connection context, direct SELECT/INSERT/UPDATE/DELETE statement detail, structural relation/column references, supported equality predicates, and exact prepared binding indices
+- keeps semantic binding indices tied to the sibling prepared result; SQL does not parse rendered SQL or perform a second query traversal to recover statement facts
+- keeps direct statement precision deliberately bounded and fail-closed: unsupported/raw/custom/ambiguous shapes continue to prepare normally while semantic detail may be `.unavailable`
+- provides preparation statement semantics for the built-in PostgreSQL/MySQL/Duck dialects while preserving existing custom `SQLDialect` source/render compatibility without a new required override
+- keeps `prepareObservingUnsafeValues(_:)` source-compatible on the same observation result and preserves existing unsafe-value trace behavior
+- preserves established SQL bytes, bind ordering, custom `SQLable` composition, and ordinary `prepare(_:)` behavior
+- requires no migration for normal query source; Swift 6.3+ requirement is unchanged
+
 ## 3.1.0
 
 - makes the model-backed `Table` / `ColumnRoot` contracts compatible with Swift 6 default actor isolation without requiring consumer annotations or unsafe concurrency escape hatches
