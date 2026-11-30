@@ -25,7 +25,7 @@ Generated SQL examples in this README use PostgreSQL `.plain` rendering unless n
 
 Requires Swift 6.3 or newer.
 
-SQL `3.2.0` is the current release line. Install it with:
+SQL `3.2.0` is the current stable release. Install it with:
 
 ```swift
 .package(
